@@ -115,17 +115,16 @@ class ExtractionService {
         to destinationURL: URL,
         progressCallback: ((Double) -> Void)?
     ) throws {
-        let library = _selectedExtractionLibrary()
-        switch library {
+        switch FastUnzip.selectedLibrary {
         case "ZIPFoundation":
             try _ZIPFoundation(fileURL, to: destinationURL, progressCallback: progressCallback)
-        default:
+        case "Zip":
             try _Zip(fileURL, to: destinationURL, progressCallback: progressCallback)
+        default:
+            if try !FastUnzip.extract(fileURL, to: destinationURL, progress: progressCallback) {
+                try _Zip(fileURL, to: destinationURL, progressCallback: progressCallback)
+            }
         }
-    }
-    
-    private static func _selectedExtractionLibrary() -> String {
-        return UserDefaults.standard.string(forKey: "Feather.extractionLibrary") ?? "Zip"
     }
     
     private static func _Zip(

@@ -37,22 +37,23 @@ final class AppFileHandler: NSObject, @unchecked Sendable {
 		print("Import initiated for: \(_ipa.lastPathComponent) with ID: \(_uuid)")
 	}
 	
+	/// Gets the archive ready to extract. A file in our temp folder (a finished
+	/// download, or the copy the document picker made) is moved in, so it is
+	/// deleted with the work folder. Anything else is read where it is: no copy
+	/// of hundreds of MB, no doubled disk use.
 	func copy() async throws {
 		try _fileManager.createDirectoryIfNeeded(at: _uniqueWorkDir)
 		
-		let destinationURL = _uniqueWorkDir.appendingPathComponent(_ipa.lastPathComponent)
-
-		try _fileManager.removeFileIfNeeded(at: destinationURL)
-		
-		// A file freshly downloaded to the temp folder is ours: move it instead of copying hundreds of MB.
-		let tempDownloads = _fileManager.temporaryDirectory
-			.appendingPathComponent("FeatherDownloads", isDirectory: true)
-			.standardizedFileURL.path
-		if _ipa.deletingLastPathComponent().standardizedFileURL.path == tempDownloads {
-			try _fileManager.moveItem(at: _ipa, to: destinationURL)
-		} else {
-			try _fileManager.copyItem(at: _ipa, to: destinationURL)
+		let temp = _fileManager.temporaryDirectory.resolvingSymlinksInPath().standardizedFileURL.path + "/"
+		let source = _ipa.resolvingSymlinksInPath().standardizedFileURL.path
+		guard source.hasPrefix(temp) else {
+			print("[\(_uuid)] Reading in place: \(_ipa.path)")
+			return
 		}
+		
+		let destinationURL = _uniqueWorkDir.appendingPathComponent(_ipa.lastPathComponent)
+		try _fileManager.removeFileIfNeeded(at: destinationURL)
+		try _fileManager.moveItem(at: _ipa, to: destinationURL)
 		_ipa = destinationURL
 		print("[\(_uuid)] File ready at: \(_ipa.path)")
 	}
@@ -62,21 +63,39 @@ final class AppFileHandler: NSObject, @unchecked Sendable {
 		Zip.addCustomFileExtension("tipa")
 		
 		let download = self._download
-		let library = UserDefaults.standard.string(forKey: "Feather.extractionLibrary") ?? "Zip"
+		let library = FastUnzip.selectedLibrary
 		
 		try await withCheckedThrowingContinuation { continuation in
 			DispatchQueue.global(qos: .userInitiated).async {
 				do {
-					if library == "ZIPFoundation" {
+					switch library {
+					case "ZIPFoundation":
 						try self._ZIPFoundation(download: download)
-					} else {
+					case "Zip":
 						try self._Zip(download: download)
+					default:
+						if try !self._fast(download: download) {
+							try self._Zip(download: download)
+						}
 					}
 					self.uniqueWorkDirPayload = self._uniqueWorkDir.appendingPathComponent("Payload")
 					continuation.resume()
 				} catch {
 					print("[\(self._uuid)] Extraction error: \(error.localizedDescription)")
 					continuation.resume(throwing: error)
+				}
+			}
+		}
+	}
+	
+	/// Returns false when the archive needs another extractor.
+	private func _fast(download: Download?) throws -> Bool {
+		try FastUnzip.extract(_ipa, to: _uniqueWorkDir) { progress in
+			guard let download else { return }
+			DispatchQueue.main.async {
+				download.unpackageProgress = progress
+				if #available(iOS 26.0, *) {
+					BackgroundTaskManager.shared.updateProgress(for: download.id, progress: download.overallProgress)
 				}
 			}
 		}

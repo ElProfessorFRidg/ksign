@@ -13,7 +13,7 @@ struct ArchiveView: View {
 	@AppStorage("Feather.compressionLevel") private var _compressionLevel: Int = ZipCompression.DefaultCompression.rawValue
 	@AppStorage("Feather.useShareSheetForArchiving") private var _useShareSheet: Bool = true
 	@AppStorage("Feather.useLastExportLocation") private var _useLastExportLocation: Bool = false
-	@AppStorage("Feather.extractionLibrary") private var _extractionLibrary: String = "Zip"
+	@AppStorage("Feather.extractionLibrary") private var _extractionLibrary: String = FastUnzip.library
     
     var body: some View {
 		NBList(.localized("Archive & Extraction")) {
@@ -43,8 +43,6 @@ struct ArchiveView: View {
                         Text(value).tag(value)
                     }
                 }
-            } footer: {
-                Text(.localized("Choose which library to use for extracting archives. ZIPFoundation is recommended for large files or when Zip is not working."))
             }
 		}
     }

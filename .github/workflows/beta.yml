@@ -107,6 +107,21 @@ jobs:
           xcrun swiftc -O -parse-as-library Ksign/Utilities/Handlers/PluginIdentifiers.swift scripts/SigningChecks.swift -o "$RUNNER_TEMP/signing-checks"
           "$RUNNER_TEMP/signing-checks"
 
+      - name: Check IPA extractor
+        run: |
+          P=Ksign/Utilities/Packaging
+          xcrun clang -O2 -Wall -Wextra -Werror -std=gnu11 -I$P scripts/unzip_check.c $P/KSUnzip.c $P/KSCRC32.c -lz -o "$RUNNER_TEMP/unzip-check"
+          python3 scripts/unzip_checks.py "$RUNNER_TEMP/unzip-check"
+
+      - name: Check chunked downloads
+        run: |
+          head -c 25165824 /dev/urandom > "$RUNNER_TEMP/download.bin"
+          xcrun swiftc -O -parse-as-library Ksign/Backend/Downloads/ChunkedDownloader.swift scripts/DownloadChecks.swift -o "$RUNNER_TEMP/download-checks"
+          python3 scripts/download_check_server.py "$RUNNER_TEMP/download.bin" 8 8765 &
+          trap "kill $! 2>/dev/null" EXIT
+          sleep 1
+          "$RUNNER_TEMP/download-checks" "$RUNNER_TEMP/download.bin" http://127.0.0.1:8765
+
       - name: Check license files
         run: |
           missing=0

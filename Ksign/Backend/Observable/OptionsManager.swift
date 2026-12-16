@@ -98,7 +98,7 @@ struct Options: Codable, Equatable {
     var onlyModify: Bool
 	/// If Ksign copy things should start in the last used location instead of Documents dir
 	var useLastExportLocation: Bool?
-	/// If Ksign should use Zip or ZIPFoundation
+	/// Extractor for archives: Ksign (parallel, default), Zip or ZIPFoundation
 	var extractionLibrary: String?
     /// Modifies app to support liquid glass
     var experiment_supportLiquidGlass: Bool
@@ -149,7 +149,7 @@ struct Options: Codable, Equatable {
 		removeApp: false,
         onlyModify: false,
 		useLastExportLocation: false,
-		extractionLibrary: "Zip",
+		extractionLibrary: FastUnzip.library,
         experiment_supportLiquidGlass: false,
 		experiment_disableLiquidGlass: false,
         experiment_replaceSubstrateWithEllekit: false,
@@ -164,7 +164,7 @@ struct Options: Codable, Equatable {
 		injectFolder: .frameworks
 	)
 	// extraction library values
-	static let extractionLibraryValues = ["Zip", "ZIPFoundation"]
+	static let extractionLibraryValues = [FastUnzip.library, "Zip", "ZIPFoundation"]
 	// duplicate values are not recommended!
 	/// Default values for `appAppearance`
 	static let appAppearanceValues = ["Default", "Light", "Dark"]
