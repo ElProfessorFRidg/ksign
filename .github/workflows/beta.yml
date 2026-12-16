@@ -99,7 +99,7 @@ jobs:
 
       - name: Check store buttons
         run: |
-          xcrun swiftc -O Ksign/Backend/Observable/StoreAction.swift scripts/StoreActionChecks.swift -o "$RUNNER_TEMP/store-checks"
+          xcrun swiftc -O -parse-as-library Ksign/Backend/Observable/StoreAction.swift scripts/StoreActionChecks.swift -o "$RUNNER_TEMP/store-checks"
           "$RUNNER_TEMP/store-checks"
 
       - name: Build

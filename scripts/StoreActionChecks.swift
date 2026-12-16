@@ -5,42 +5,48 @@
 //
 
 import Foundation
-func check(_ a: String, _ b: String, _ want: ComparisonResult, line: Int = #line) {
-    let got = AppVersion.compare(a, b)
-    let rev = AppVersion.compare(b, a)
-    let wantRev: ComparisonResult = want == .orderedSame ? .orderedSame : (want == .orderedAscending ? .orderedDescending : .orderedAscending)
-    if got != want || rev != wantRev { print("FAIL line \(line): \(a) vs \(b) got \(got.rawValue)/\(rev.rawValue)"); exit(1) }
+
+@main
+enum StoreActionChecks {
+	static func main() {
+		func check(_ a: String, _ b: String, _ want: ComparisonResult, line: Int = #line) {
+		    let got = AppVersion.compare(a, b)
+		    let rev = AppVersion.compare(b, a)
+		    let wantRev: ComparisonResult = want == .orderedSame ? .orderedSame : (want == .orderedAscending ? .orderedDescending : .orderedAscending)
+		    if got != want || rev != wantRev { print("FAIL line \(line): \(a) vs \(b) got \(got.rawValue)/\(rev.rawValue)"); exit(1) }
+		}
+		check("1.2", "1.2.0", .orderedSame)
+		check("1.2", "1.10", .orderedAscending)
+		check("v1.10", "1.9", .orderedDescending)
+		check("1.0", "1.0-beta", .orderedDescending)
+		check("1.0-beta", "1.0-beta2", .orderedAscending)
+		check("1.0-beta2", "1.0-beta10", .orderedAscending)
+		check("2.3 (456)", "2.3", .orderedDescending)
+		check("1.2", "1.2.1", .orderedAscending)
+		check(" 3.0 ", "3", .orderedSame)
+		check("10.0.0", "9.99", .orderedDescending)
+		check("1.0.0", "1", .orderedSame)
+		check("0", "0.0.0", .orderedSame)
+		check("1.0a", "1.0b", .orderedAscending)
+		func act(_ src: String?, _ p: StorePresence) -> String { let r = StoreAction.resolve(sourceVersion: src, presence: p); return "\(r.action)\(r.isUpdate ? "+upd" : "")" }
+		let cases: [(String?, StorePresence, String)] = [
+		  ("1.2", .none, "get"),
+		  ("1.2", StorePresence(installedVersion: "1.2"), "open"),
+		  ("1.2", StorePresence(installedVersion: "1.3"), "open"),
+		  ("1.2", StorePresence(installedVersion: "1.1"), "get+upd"),
+		  ("1.2", StorePresence(installedVersion: "1.1", signedVersion: "1.2"), "install+upd"),
+		  ("1.2", StorePresence(installedVersion: "1.1", importedVersion: "1.2"), "sign+upd"),
+		  ("1.2", StorePresence(installedVersion: "1.1", signedVersion: "1.1", importedVersion: "1.2"), "sign+upd"),
+		  ("1.2", StorePresence(signedVersion: "1.2"), "install"),
+		  ("1.2", StorePresence(signedVersion: "1.1"), "get"),
+		  ("1.2", StorePresence(importedVersion: "1.2.0"), "sign"),
+		  ("1.2", StorePresence(signedVersion: "1.2", importedVersion: "1.2"), "install"),
+		  (nil, StorePresence(importedVersion: "1.0"), "sign"),
+		  (nil, StorePresence(installedVersion: "1.0"), "open"),
+		  ("1.2", StorePresence(installedVersion: ""), "open"),
+		  ("1.2", StorePresence(importedVersion: ""), "get"),
+		]
+		for (src, p, want) in cases { let got = act(src, p); if got != want { print("FAIL \(String(describing: src)) \(p) got \(got) want \(want)"); exit(1) } }
+		print("StoreAction checks passed (\(cases.count) actions, 13 version pairs)")
+	}
 }
-check("1.2", "1.2.0", .orderedSame)
-check("1.2", "1.10", .orderedAscending)
-check("v1.10", "1.9", .orderedDescending)
-check("1.0", "1.0-beta", .orderedDescending)
-check("1.0-beta", "1.0-beta2", .orderedAscending)
-check("1.0-beta2", "1.0-beta10", .orderedAscending)
-check("2.3 (456)", "2.3", .orderedDescending)
-check("1.2", "1.2.1", .orderedAscending)
-check(" 3.0 ", "3", .orderedSame)
-check("10.0.0", "9.99", .orderedDescending)
-check("1.0.0", "1", .orderedSame)
-check("0", "0.0.0", .orderedSame)
-check("1.0a", "1.0b", .orderedAscending)
-func act(_ src: String?, _ p: StorePresence) -> String { let r = StoreAction.resolve(sourceVersion: src, presence: p); return "\(r.action)\(r.isUpdate ? "+upd" : "")" }
-let cases: [(String?, StorePresence, String)] = [
-  ("1.2", .none, "get"),
-  ("1.2", StorePresence(installedVersion: "1.2"), "open"),
-  ("1.2", StorePresence(installedVersion: "1.3"), "open"),
-  ("1.2", StorePresence(installedVersion: "1.1"), "get+upd"),
-  ("1.2", StorePresence(installedVersion: "1.1", signedVersion: "1.2"), "install+upd"),
-  ("1.2", StorePresence(installedVersion: "1.1", importedVersion: "1.2"), "sign+upd"),
-  ("1.2", StorePresence(installedVersion: "1.1", signedVersion: "1.1", importedVersion: "1.2"), "sign+upd"),
-  ("1.2", StorePresence(signedVersion: "1.2"), "install"),
-  ("1.2", StorePresence(signedVersion: "1.1"), "get"),
-  ("1.2", StorePresence(importedVersion: "1.2.0"), "sign"),
-  ("1.2", StorePresence(signedVersion: "1.2", importedVersion: "1.2"), "install"),
-  (nil, StorePresence(importedVersion: "1.0"), "sign"),
-  (nil, StorePresence(installedVersion: "1.0"), "open"),
-  ("1.2", StorePresence(installedVersion: ""), "open"),
-  ("1.2", StorePresence(importedVersion: ""), "get"),
-]
-for (src, p, want) in cases { let got = act(src, p); if got != want { print("FAIL \(String(describing: src)) \(p) got \(got) want \(want)"); exit(1) } }
-print("StoreAction checks passed (\(cases.count) actions, 13 version pairs)")
