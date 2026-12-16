@@ -90,6 +90,18 @@ struct SourceLoadingChecks {
         let value: Payload = try await service.fetch(from: URL(string: "https://fixture.invalid/valid")!)
         precondition(value.value == "ready")
 
+        // Raw bodies are kept on disk by the app and decoded again on next launch.
+        let raw = try await service.fetchData(from: URL(string: "https://fixture.invalid/valid")!)
+        let fromSnapshot: Payload = try NBFetchService.decode(from: raw)
+        precondition(fromSnapshot.value == "ready")
+        do {
+            _ = try await service.fetchData(from: URL(string: "https://fixture.invalid/http-error")!)
+            preconditionFailure("HTTP error body was accepted")
+        } catch NBFetchService.NBFetchServiceError.httpError(let status) {
+            precondition(status == 503)
+        }
+        print("Snapshots: raw body download, re-decode and HTTP error rejection passed.")
+
         for path in ["missing", "type", "corrupt", "http-error"] {
             let finished = DispatchSemaphore(value: 0)
             service.fetch(from: URL(string: "https://fixture.invalid/\(path)")!) { (result: Result<Payload, Error>) in

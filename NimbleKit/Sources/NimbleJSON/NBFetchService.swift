@@ -52,16 +52,33 @@ public final class NBFetchService: @unchecked Sendable {
         )
     }
 
-    private func decode<T: Decodable>(_ data: Data, response: URLResponse?) throws -> T {
+    private static func validate(_ data: Data, response: URLResponse?) throws {
         if let response = response as? HTTPURLResponse, !(200..<300).contains(response.statusCode) {
             throw NBFetchServiceError.httpError(response.statusCode)
         }
+        guard !data.isEmpty else { throw NBFetchServiceError.noData }
+    }
+
+    /// Decodes JSON already in memory, e.g. a copy saved on disk by the caller.
+    public static func decode<T: Decodable>(_ type: T.Type = T.self, from data: Data) throws -> T {
         guard !data.isEmpty else { throw NBFetchServiceError.noData }
         do {
             return try JSONDecoder().decode(T.self, from: data)
         } catch {
             throw NBFetchServiceError.parsingError(String(describing: error))
         }
+    }
+
+    private func decode<T: Decodable>(_ data: Data, response: URLResponse?) throws -> T {
+        try Self.validate(data, response: response)
+        return try Self.decode(T.self, from: data)
+    }
+
+    /// Downloads and validates the raw body so callers can keep a copy of it.
+    public func fetchData(from url: URL, refresh: Bool = false) async throws -> Data {
+        let (data, response) = try await session.data(for: request(for: url, refresh: refresh))
+        try Self.validate(data, response: response)
+        return data
     }
 
     public func fetch<T: Decodable & Sendable>(from url: URL, refresh: Bool = false) async throws -> T {

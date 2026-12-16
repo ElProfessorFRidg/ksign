@@ -70,7 +70,7 @@ struct SourceAppsView: View {
             {
                 SourceAppsTableRepresentableView(
                     sources: _sources,
-                    revision: viewModel.revision,
+                    revision: viewModel.revision(for: object),
                     searchText: $_searchText,
                     sortOption: $_sortOption,
                     sortAscending: $_sortAscending,
@@ -163,6 +163,11 @@ struct SourceAppsView: View {
         .onAppear {
             _load()
             _sortOption = SortOption(rawValue: _sortOptionRawValue) ?? .default
+        }
+        .task {
+            // Load the opened source right away (from its saved copy, then the network)
+            // instead of waiting for every other source to finish.
+            await viewModel.ensureLoaded(object)
         }
         .onReceive(viewModel.$revision) { _ in
             _load()
