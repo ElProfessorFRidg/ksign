@@ -152,13 +152,10 @@ final class SourcesViewModel: ObservableObject {
 
         await withTaskGroup(of: Void.self) { group in
             var nextIndex = 0
-            func enqueue(_ url: URL) {
-                let task = _task(for: url, refresh: refresh)
-                group.addTask { await task.value }
-            }
 
             while nextIndex < min(concurrency, urls.count) {
-                enqueue(urls[nextIndex])
+                let task = _task(for: urls[nextIndex], refresh: refresh)
+                group.addTask { await task.value }
                 nextIndex += 1
             }
 
@@ -166,7 +163,8 @@ final class SourcesViewModel: ObservableObject {
             // for the slowest member of a fixed batch.
             for await _ in group {
                 if nextIndex < urls.count {
-                    enqueue(urls[nextIndex])
+                    let task = _task(for: urls[nextIndex], refresh: refresh)
+                    group.addTask { await task.value }
                     nextIndex += 1
                 }
             }

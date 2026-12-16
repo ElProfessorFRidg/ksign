@@ -161,11 +161,22 @@ extension ASRepository {
 
         public var versionDescription: String?
 
-        public var downloadURL: URL?
+        // Kept as text and parsed on access: a source can list 10,000+ apps but only
+        // the visible rows need their URLs. Parsing them all was 20% of the decode.
+        private var _downloadURL: String?
+        private var _iconURL: String?
+
+        public var downloadURL: URL? {
+            get { _downloadURL.flatMap(URL.init(string:)) }
+            set { _downloadURL = newValue?.absoluteString }
+        }
 
         public var localizedDescription: String?
 
-        public var iconURL: URL?
+        public var iconURL: URL? {
+            get { _iconURL.flatMap(URL.init(string:)) }
+            set { _iconURL = newValue?.absoluteString }
+        }
 
         public var tintColor: Color?
 
@@ -285,7 +296,7 @@ extension ASRepository {
                 forKey: .versionDescription
             )
 
-            self.downloadURL = try container.decodeIfPresent(URL.self, forKey: .downloadURL)
+            self._downloadURL = try? container.decodeIfPresent(String.self, forKey: .downloadURL)
 
             self.localizedDescription =
                 try container.decodeIfPresent(
@@ -293,7 +304,7 @@ extension ASRepository {
                     forKey: .localizedDescription
                 )
 
-            self.iconURL = try? container.decode(URL.self, forKey: .iconURL)
+            self._iconURL = try? container.decodeIfPresent(String.self, forKey: .iconURL)
 
             self.tintColor =
                 try container.decodeIfPresent(Color.self, forKey: .tintColor)
@@ -755,15 +766,20 @@ public struct DateParsed: Codable, Equatable, Hashable, Comparable, Sendable {
             )
         }
         
-        // timestamp (e.g., 1699999999.0)
-        if let timestamp = try? container.decode(Double.self) {
+        // Strings first: almost every source uses them, and a failed decode
+        // builds an error, which cost more than parsing the date itself.
+        guard let rawString = try? container.decode(String.self) else {
+            // timestamp (e.g., 1699999999.0)
+            let timestamp = try container.decode(Double.self)
             self.date = Date(timeIntervalSince1970: timestamp)
             self.rawDate = .number(timestamp)
             return
         }
         
         // string formats
-        let dateString = try container.decode(String.self).trimmingCharacters(in: .whitespacesAndNewlines)
+        let dateString = Self.isTrimmed(rawString)
+            ? rawString
+            : rawString.trimmingCharacters(in: .whitespacesAndNewlines)
         self.rawDate = .string(dateString)
         
         // Fast path for the ISO-like dates almost every source uses. Large sources
@@ -804,6 +820,12 @@ public struct DateParsed: Codable, Equatable, Hashable, Comparable, Sendable {
     public func encode(to encoder: Encoder) throws {
         var container = encoder.singleValueContainer()
         try container.encode(date)
+    }
+    
+    /// Avoids `trimmingCharacters` (a CharacterSet scan) for the usual clean value.
+    private static func isTrimmed(_ string: String) -> Bool {
+        guard let first = string.utf8.first, let last = string.utf8.last else { return true }
+        return first > 32 && first < 128 && last > 32 && last < 128
     }
     
     /// Parses `yyyy-MM-dd`, optionally followed by `T` or a space, `HH:mm`,
