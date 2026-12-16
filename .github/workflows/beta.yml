@@ -122,6 +122,11 @@ jobs:
           sleep 1
           "$RUNNER_TEMP/download-checks" "$RUNNER_TEMP/download.bin" http://127.0.0.1:8765
 
+      - name: Check file cloning
+        run: |
+          xcrun swiftc -O -parse-as-library Ksign/Utilities/Packaging/FileClone.swift scripts/CloneChecks.swift -o "$RUNNER_TEMP/clone-checks"
+          "$RUNNER_TEMP/clone-checks"
+
       - name: Check license files
         run: |
           missing=0

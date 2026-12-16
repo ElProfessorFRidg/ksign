@@ -106,7 +106,7 @@ final class ArchiveHandler: NSObject {
 			// Compressed packages still go through Zip's deflate.
 			let payloadUrl = workDir.appendingPathComponent("Payload")
 			try fileManager.createDirectoryIfNeeded(at: payloadUrl)
-			try fileManager.copyItem(at: appUrl, to: payloadUrl.appendingPathComponent(appUrl.lastPathComponent))
+			try fileManager.cloneItem(at: appUrl, to: payloadUrl.appendingPathComponent(appUrl.lastPathComponent))
 			let zipUrl = workDir.appendingPathComponent("Archive.zip")
 			try Zip.zipFiles(
 				paths: [payloadUrl],
@@ -129,7 +129,7 @@ final class ArchiveHandler: NSObject {
 		
 		// The package is kept for later installs: copy it (a clone on APFS,
 		// instant and without using more space) instead of moving it.
-		try? _fileManager.copyItem(
+		try? _fileManager.cloneItem(
 			at: package,
 			to: dest
 		)
