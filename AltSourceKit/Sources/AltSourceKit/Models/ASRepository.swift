@@ -163,8 +163,8 @@ extension ASRepository {
 
         // Kept as text and parsed on access: a source can list 10,000+ apps but only
         // the visible rows need their URLs. Parsing them all was 20% of the decode.
-        private var _downloadURL: String?
-        private var _iconURL: String?
+        var _downloadURL: String?
+        var _iconURL: String?
 
         public var downloadURL: URL? {
             get { _downloadURL.flatMap(URL.init(string:)) }
@@ -524,7 +524,7 @@ extension ASRepository {
 
         /// A news banner can be followed by the screenshots of its exact release.
         /// Matching a release URL or timestamp prevents old news showing the latest app's images.
-        fileprivate func addingVersionScreenshots(from apps: [App]) -> Self {
+        func addingVersionScreenshots(from apps: [App]) -> Self {
             guard imageURLs.isEmpty, let appID, let app = apps.first(where: { $0.id == appID }) else {
                 return self
             }
@@ -598,7 +598,7 @@ extension ASRepository {
             return nil
         }
 
-        private struct ImageReference: Decodable {
+        struct ImageReference: Decodable {
             let url: URL
 
             init(from decoder: any Decoder) throws {
@@ -776,45 +776,52 @@ public struct DateParsed: Codable, Equatable, Hashable, Comparable, Sendable {
             return
         }
         
-        // string formats
+        guard let parsed = Self.parse(rawString) else {
+            throw DecodingError.dataCorruptedError(
+                in: container,
+                debugDescription: "Failed to decode date from: \(rawString)"
+            )
+        }
+        self.date = parsed.date
+        self.rawDate = .string(parsed.trimmed)
+    }
+    
+    init(date: Date, rawDate: RawDate) {
+        self.date = date
+        self.rawDate = rawDate
+    }
+    
+    /// Shared by `init(from:)` and the fast source parser.
+    static func parse(_ rawString: String) -> (date: Date, trimmed: String)? {
         let dateString = Self.isTrimmed(rawString)
             ? rawString
             : rawString.trimmingCharacters(in: .whitespacesAndNewlines)
-        self.rawDate = .string(dateString)
         
         // Fast path for the ISO-like dates almost every source uses. Large sources
         // have thousands of dates and the formatters below cost far more per date.
         if let date = Self.parseCommonDate(dateString) {
-            self.date = date
-            return
+            return (date, dateString)
         }
         
         // ISO8601 formatters
         for formatter in Self.isoFormatters {
             if let date = formatter.date(from: dateString) {
-                self.date = date
-                return
+                return (date, dateString)
             }
         }
         
         // legacy formatters
         for formatter in Self.formatters {
             if let date = formatter.date(from: dateString) {
-                self.date = date
-                return
+                return (date, dateString)
             }
         }
         
         // numeric timestamp string
         if let timestamp = Double(dateString) {
-            self.date = Date(timeIntervalSince1970: timestamp)
-            return
+            return (Date(timeIntervalSince1970: timestamp), dateString)
         }
-        
-        throw DecodingError.dataCorruptedError(
-            in: container,
-            debugDescription: "Failed to decode date from: \(dateString)"
-        )
+        return nil
     }
     
     public func encode(to encoder: Encoder) throws {
@@ -949,8 +956,10 @@ public struct OSVersion: Decodable, Hashable, CustomStringConvertible, Sendable 
 
     public init(from decoder: any Decoder) throws {
         let container = try decoder.singleValueContainer()
-        let versionString = try container.decode(String.self)
+        self.init(string: try container.decode(String.self))
+    }
 
+    init(string versionString: String) {
         let components = versionString.split(separator: ".").compactMap { UInt($0) }
 
         self.majorVersion = components[safe: 0] ?? 0

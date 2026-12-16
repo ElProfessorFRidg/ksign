@@ -221,7 +221,8 @@ enum FR {
 	private static let _sourceFetchService = NBFetchService()
 	
 	private static func _decodeRepository(_ data: Data) async throws -> ASRepository {
-		try NBFetchService.decode(ASRepository.self, from: data)
+		if let repository = ASRepository.fastDecode(data) { return repository }
+		return try NBFetchService.decode(ASRepository.self, from: data)
 	}
 }
 

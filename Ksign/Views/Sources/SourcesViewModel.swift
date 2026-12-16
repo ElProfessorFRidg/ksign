@@ -235,13 +235,15 @@ final class SourcesViewModel: ObservableObject {
     }
 
     private nonisolated static func _decode(_ data: Data) async throws -> ASRepository {
-        try NBFetchService.decode(ASRepository.self, from: data)
+        // Single-pass parser; JSONDecoder only for shapes it hands back.
+        if let repository = ASRepository.fastDecode(data) { return repository }
+        return try NBFetchService.decode(ASRepository.self, from: data)
     }
 
     private nonisolated static func _decodeSnapshot(of url: URL) async -> (repository: ASRepository, digest: SHA256Digest)? {
         guard
             let data = SourceDiskCache.read(url),
-            let repository = try? NBFetchService.decode(ASRepository.self, from: data)
+            let repository = ASRepository.fastDecode(data) ?? (try? NBFetchService.decode(ASRepository.self, from: data))
         else { return nil }
         return (repository, SHA256.hash(data: data))
     }

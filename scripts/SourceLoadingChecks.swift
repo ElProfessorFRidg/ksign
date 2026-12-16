@@ -8,6 +8,9 @@ extension Color: Decodable {
         self = .clear
     }
 }
+extension Color {
+    init(hex: String) { self = .clear }
+}
 extension Array {
     subscript(safe index: Index) -> Element? {
         indices.contains(index) ? self[index] : nil
@@ -113,6 +116,47 @@ struct SourceLoadingChecks {
         let elapsed = Date().timeIntervalSince(startedAt)
         precondition(big.apps.count == 10_000 && big.apps.allSatisfy { $0.versionDate != nil })
         print("Large source: 10,000 apps decoded in \(Int(elapsed * 1000)) ms.")
+
+        // The fast parser must equal JSONDecoder, or hand the document back.
+        func normalized(_ repository: ASRepository) -> ASRepository {
+            var copy = repository
+            let fixed = UUID(uuid: (0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0))
+            copy.apps = copy.apps.map { var app = $0; app.uuid = fixed; return app }
+            return copy
+        }
+        let fastStart = Date()
+        guard let fastBig = ASRepository.fastDecode(bigSource) else { preconditionFailure("Fast parser rejected the large source") }
+        print("Large source, fast parser: \(Int(Date().timeIntervalSince(fastStart) * 1000)) ms.")
+        precondition(normalized(fastBig) == normalized(big), "Fast parser differs on the large source")
+        let parserCases: [(String, Bool)] = [
+            (fixture, true),
+            (#"{"apps":[{"name":"A\u00e9\ud83d\ude00\n\t\"q\"\\/","bundleIdentifier":"a","size":"123","beta":"yes","iconURL":5,"downloadURL":null,"versions":[{"version":"1","date":"bad date","size":-3,"screenshotURLs":["ok", 5],"minOSVersion":"15.2.1"}]}]}"#, true),
+            (#"{"apps":[{"name":"x","versionDate":1700000000.5,"size":-9223372036854775808}],"featuredApps":["a",null],"news":[{"id":"n","title":"t","description":"d","imageURLs":[{"url":"https://a/b.png"},"https://c/d.png"],"notify":null,"appID":null}]}"#, true),
+            (#"{"apps":[{"name":"x"}],"news":[{"identifier":"n","id":5,"title":"t","caption":"c","description":7,"image":"https://i/x.png","screenshots":{"bad":1}}]}"#, true),
+            (##"  {"name":"r","tintColor":"#ff0000","apps":[{"name":"x","marketplaceID":"  "}],"patreonURL":""}  "##, true),
+            (#"{"apps":[{"name":"x","screenshots":[{"imageURL":"https://a/1.png"}],"versions":[{"version":"2","buildVersion":"3","screenshots":{"iphone":["https://a/2.png"]},"downloadURL":"https://a/x.ipa"}]}],"website":"https://site"}"#, true),
+            (#"{"apps":[{"name":"x","versions":[{"version":"1","size":"7","date":"2024-01-02T03:04:05.678+02:00"}],"beta":true}],"userInfo":{"patreonAccessToken":"t"}}"#, true),
+            (#"{"apps":[{"name":"x\u0001"}], "extra":[1,{"a":[2,"]}"]}]}"#, true),
+            (#"{"apps":[{"name":null,"size":1.5}]}"#, false), // handed to JSONDecoder
+            (#"{"apps":[]}"#, false),
+            (#"{"apps":[{"name":"x","versionDate":"not a date"}]}"#, false),
+            (#"{"apps":[{"name":"x"}],"news":[{"title":"t"}]}"#, false),
+            (#"{"apps":[{"name":"x","marketplaceID":"id"}]}"#, false),
+            (#"{"apps":[{"name":"x","versions":[{"version":null}]}]}"#, false),
+        ]
+        for (json, handledByFastParser) in parserCases {
+            let data = Data(json.utf8)
+            let fast = ASRepository.fastDecode(data)
+            precondition((fast != nil) == handledByFastParser, "Fast parser coverage changed for \(json)")
+            let reference = try? JSONDecoder().decode(ASRepository.self, from: data)
+            if let fast {
+                guard let reference else { preconditionFailure("Fast parser accepted what JSONDecoder rejects: \(json)") }
+                precondition(normalized(fast) == normalized(reference), "Fast parser differs on \(json)")
+            }
+            let viaFallback = try? ASRepository.decode(from: data)
+            precondition((viaFallback == nil) == (reference == nil), "Fallback differs on \(json)")
+        }
+        print("Fast parser: equal to JSONDecoder on \(parserCases.count) shapes, hands back the rest.")
 
         print("Release galleries: exact build, tag/download URL, timestamp, explicit gallery and unmatched news passed.")
 
