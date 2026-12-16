@@ -25,6 +25,17 @@ final class FixtureProtocol: URLProtocol {
     override func startLoading() {
         let path = request.url!.path
         if path == "/slow" { return } // Cancelled by the test.
+        if path == "/etag" {
+            let current = request.value(forHTTPHeaderField: "If-None-Match") == #""v1""#
+            let response = HTTPURLResponse(
+                url: request.url!, statusCode: current ? 304 : 200,
+                httpVersion: nil, headerFields: ["ETag": #""v1""#, "Last-Modified": "Wed, 16 Dec 2026 10:00:00 GMT"]
+            )!
+            client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+            if !current { client?.urlProtocol(self, didLoad: Data(#"{"value":"ready"}"#.utf8)) }
+            client?.urlProtocolDidFinishLoading(self)
+            return
+        }
         let body: String
         switch path {
         case "/missing": body = "{}"
@@ -179,6 +190,23 @@ struct SourceLoadingChecks {
             precondition(status == 503)
         }
         print("Snapshots: raw body download, re-decode and HTTP error rejection passed.")
+
+        let etagURL = URL(string: "https://fixture.invalid/etag")!
+        guard case let .modified(body, validators) = try await service.fetchConditional(from: etagURL, validators: nil) else {
+            preconditionFailure("First request must return the body")
+        }
+        precondition(!body.isEmpty && validators.etag == #""v1""# && validators.lastModified != nil)
+        guard case .notModified = try await service.fetchConditional(from: etagURL, validators: validators) else {
+            preconditionFailure("Unchanged source must be a 304")
+        }
+        do {
+            // A 304 without validators of ours is not a valid answer.
+            _ = try await service.fetchConditional(from: URL(string: "https://fixture.invalid/http-error")!, validators: nil)
+            preconditionFailure("HTTP error body was accepted")
+        } catch NBFetchService.NBFetchServiceError.httpError(let status) {
+            precondition(status == 503)
+        }
+        print("Revalidation: ETag stored, unchanged source answered with 304 and no body.")
 
         for path in ["missing", "type", "corrupt", "http-error"] {
             let finished = DispatchSemaphore(value: 0)

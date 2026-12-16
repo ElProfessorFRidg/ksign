@@ -199,7 +199,7 @@ enum FR {
 			do {
 				// Download once, decode off the main thread, then hand the result to the
 				// sources list so the new source shows without a second download.
-				let data = try await _sourceFetchService.fetchData(from: url, refresh: true)
+				guard case let .modified(data, validators) = try await _sourceFetchService.fetchConditional(from: url, validators: nil) else { return }
 				let repository = try await _decodeRepository(data)
 				let id = repository.id ?? url.absoluteString
 				
@@ -207,7 +207,7 @@ enum FR {
 					UIAlertController.showAlertWithOk(title: "Error", message: "Repository already added.")
 					return
 				}
-				SourcesViewModel.shared.prime(repository, data: data, for: url)
+				SourcesViewModel.shared.prime(repository, data: data, validators: validators, for: url)
 				// Core Data's view context must be used on the main thread.
 				Storage.shared.addSource(url, repository: repository, id: id) { _ in
 					competion()
@@ -218,7 +218,7 @@ enum FR {
 		}
 	}
 	
-	private static let _sourceFetchService = NBFetchService()
+	private static let _sourceFetchService = NBFetchService.uncached()
 	
 	private static func _decodeRepository(_ data: Data) async throws -> ASRepository {
 		if let repository = ASRepository.fastDecode(data) { return repository }

@@ -8,6 +8,7 @@
 
 import SwiftUI
 import NukeUI
+import Nuke
 
 @available(iOS 18, *)
 struct ExtendedTabbarView: View {
@@ -85,14 +86,17 @@ struct ExtendedTabbarView: View {
 			Text(title)
 		} icon: {
 			if let iconURL = iconUrl {
-				LazyImage(url: iconURL) { state in
+				LazyImage(request: ImageRequest(
+					url: iconURL,
+					processors: [.resize(width: 14), .circle()],
+					userInfo: [.thumbnailKey: ImageRequest.ThumbnailOptions(size: CGSize(width: 14, height: 14))]
+				)) { state in
 					if let image = state.image {
 						image
 					} else {
 						standardIcon
 					}
 				}
-				.processors([.resize(width: 14), .circle()])
 			} else {
 				standardIcon
 			}

@@ -59,7 +59,9 @@ struct DownloadButtonView: View {
 		}
 		.onAppear(perform: setupObserver)
 		.onDisappear { cancellable?.cancel() }
-		.onChange(of: downloadManager.downloads.description) { _ in
+		// Only this app's download matters: re-subscribe when it starts or ends,
+		// not when any other download in the list changes.
+		.onChange(of: downloadManager.getDownload(by: app.currentUniqueId).map(ObjectIdentifier.init)) { _ in
 			setupObserver()
 		}
 		.animation(.easeInOut(duration: 0.3), value: downloadManager.getDownload(by: app.currentUniqueId) != nil)

@@ -110,22 +110,29 @@ extension SourceAppsTableRepresentableView { class Coordinator: NSObject, UITabl
     
     typealias Entry = (source: ASRepository, app: ASRepository.App)
     
-    private var _groupedAppsByNameFirstLetter: [String: [Entry]] = [:]
-    private var _groupedAppsByDate: [String: [Entry]] = [:]
+    /// 8 bytes per app instead of a 520-byte copy of the source and the app:
+    /// on a 10,885-app source each list (all, sorted, sections) was ~5.7 MB.
+    struct Ref {
+        let source: Int32
+        let app: Int32
+    }
+    
+    private var _groupedAppsByNameFirstLetter: [String: [Ref]] = [:]
+    private var _groupedAppsByDate: [String: [Ref]] = [:]
     private var _sortedSectionTitles: [String] = []
     
-    private var _cachedSortedApps: [Entry] = []
+    private var _cachedSortedApps: [Ref] = []
     weak var uiTableView: UITableView?
     
     // Built once per sources revision, not on every keystroke or sort change.
-    private var _entries: [Entry] = []
+    private var _entries: [Ref] = []
     private var _nameKeys: [String]?
     private var _dates: [Date]?
     private var _searchBlob: [UInt8] = []
     private var _searchStarts: [Int] = []
     private var _searchIndexValid = false
     
-    private var _sortedApps: [Entry] {
+    private var _sortedApps: [Ref] {
         if !_cachedSortedApps.isEmpty {
             return _cachedSortedApps
         }
@@ -155,7 +162,14 @@ extension SourceAppsTableRepresentableView { class Coordinator: NSObject, UITabl
     
     /// Call when `sources` changes.
     func reloadEntries() {
-        _entries = sources.flatMap { source in source.apps.map { (source: source, app: $0) } }
+        var refs: [Ref] = []
+        refs.reserveCapacity(sources.reduce(0) { $0 + $1.apps.count })
+        for (sourceIndex, source) in sources.enumerated() {
+            for appIndex in source.apps.indices {
+                refs.append(Ref(source: Int32(sourceIndex), app: Int32(appIndex)))
+            }
+        }
+        _entries = refs
         _nameKeys = nil
         _dates = nil
         _searchBlob = []
@@ -171,14 +185,18 @@ extension SourceAppsTableRepresentableView { class Coordinator: NSObject, UITabl
     /// localized comparison for app names, about 15x faster on 10,000 apps.
     private var _sortKeys: [String] {
         if let keys = _nameKeys { return keys }
-        let keys = _entries.map { Self._fold(($0.app.name ?? "").trimmingCharacters(in: .whitespacesAndNewlines)) }
+        var keys: [String] = []
+        keys.reserveCapacity(_entries.count)
+        _forEachApp { keys.append(Self._fold(($0.name ?? "").trimmingCharacters(in: .whitespacesAndNewlines))) }
         _nameKeys = keys
         return keys
     }
     
     private var _appDates: [Date] {
         if let dates = _dates { return dates }
-        let dates = _entries.map { $0.app.currentDate?.date ?? .distantPast }
+        var dates: [Date] = []
+        dates.reserveCapacity(_entries.count)
+        _forEachApp { dates.append($0.currentDate?.date ?? .distantPast) }
         _dates = dates
         return dates
     }
@@ -190,9 +208,8 @@ extension SourceAppsTableRepresentableView { class Coordinator: NSObject, UITabl
         var blob: [UInt8] = []
         var starts: [Int] = []
         starts.reserveCapacity(_entries.count)
-        for entry in _entries {
+        _forEachApp { app in
             starts.append(blob.count)
-            let app = entry.app
             for field in [app.name, app.description, app.subtitle, app.localizedDescription] {
                 guard let field, !field.isEmpty else { continue }
                 blob.append(contentsOf: Self._fold(field).utf8)
@@ -230,7 +247,30 @@ extension SourceAppsTableRepresentableView { class Coordinator: NSObject, UITabl
         return hits
     }
     
-    private func _calculateSortedApps() -> [Entry] {
+    /// Visits every app in `_entries` order without copying the arrays.
+    @inline(__always)
+    private func _forEachApp(_ body: (ASRepository.App) -> Void) {
+        for source in sources {
+            for app in source.apps { body(app) }
+        }
+    }
+    
+    private func _entry(_ ref: Ref) -> Entry {
+        let source = sources[Int(ref.source)]
+        return (source, source.apps[Int(ref.app)])
+    }
+    
+    private func _entry(at indexPath: IndexPath) -> Entry {
+        let ref: Ref
+        switch sortOption {
+        case .default: ref = _sortedApps[indexPath.row]
+        case .name: ref = _groupedAppsByNameFirstLetter[_sortedSectionTitles[indexPath.section]]?[indexPath.row] ?? _sortedApps[indexPath.row]
+        case .date: ref = _groupedAppsByDate[_sortedSectionTitles[indexPath.section]]?[indexPath.row] ?? _sortedApps[indexPath.row]
+        }
+        return _entry(ref)
+    }
+    
+    private func _calculateSortedApps() -> [Ref] {
         let matched = _matchingIndices()
         
         switch sortOption {
@@ -249,7 +289,7 @@ extension SourceAppsTableRepresentableView { class Coordinator: NSObject, UITabl
             
             // Sorted by date, so each day is one run: compute its start and title
             // once per day instead of once per app.
-            var grouped: [String: [Entry]] = [:]
+            var grouped: [String: [Ref]] = [:]
             var titles: [String] = []
             var dayStart = Date.distantFuture
             var dayEnd = Date.distantPast
@@ -272,7 +312,7 @@ extension SourceAppsTableRepresentableView { class Coordinator: NSObject, UITabl
         case .name:
             let keys = _sortKeys
             let order = matched.sorted { sortAscending ? keys[$0] < keys[$1] : keys[$0] > keys[$1] }
-            var grouped: [String: [Entry]] = [:]
+            var grouped: [String: [Ref]] = [:]
             for index in order {
                 // Folded keys are lowercase: a-z become sections A-Z, the rest "#".
                 let first = keys[index].utf8.first ?? 0
@@ -317,12 +357,7 @@ extension SourceAppsTableRepresentableView { class Coordinator: NSObject, UITabl
     
     func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
         let cell = tableView.dequeueReusableCell(withIdentifier: "AppCell", for: indexPath)
-        let entry: (source: ASRepository, app: ASRepository.App)
-        switch sortOption {
-        case .default: entry = _sortedApps[indexPath.row]
-        case .name: entry = _groupedAppsByNameFirstLetter[_sortedSectionTitles[indexPath.section]]?[indexPath.row] ?? _sortedApps[indexPath.row]
-        case .date: entry = _groupedAppsByDate[_sortedSectionTitles[indexPath.section]]?[indexPath.row] ?? _sortedApps[indexPath.row]
-        }
+        let entry = _entry(at: indexPath)
 
         cell.contentConfiguration = UIHostingConfiguration {
             SourceAppsCellView(source: entry.source, app: entry.app)
@@ -334,12 +369,7 @@ extension SourceAppsTableRepresentableView { class Coordinator: NSObject, UITabl
         if #available(iOS 17, *) {
             tableView.deselectRow(at: indexPath, animated: true)
             
-            let entry: (source: ASRepository, app: ASRepository.App)
-            switch sortOption {
-            case .default: entry = _sortedApps[indexPath.row]
-            case .name: entry = _groupedAppsByNameFirstLetter[_sortedSectionTitles[indexPath.section]]?[indexPath.row] ?? _sortedApps[indexPath.row]
-            case .date: entry = _groupedAppsByDate[_sortedSectionTitles[indexPath.section]]?[indexPath.row] ?? _sortedApps[indexPath.row]
-            }
+            let entry = _entry(at: indexPath)
             
             onSelect(SourceAppsView.SourceAppRoute(source: entry.source, app: entry.app))
         }
@@ -375,12 +405,7 @@ extension SourceAppsTableRepresentableView { class Coordinator: NSObject, UITabl
     }
     
     func tableView(_ tableView: UITableView, contextMenuConfigurationForRowAt indexPath: IndexPath, point: CGPoint) -> UIContextMenuConfiguration? {
-        let entry: (source: ASRepository, app: ASRepository.App)
-        switch sortOption {
-        case .default: entry = _sortedApps[indexPath.row]
-        case .name: entry = _groupedAppsByNameFirstLetter[_sortedSectionTitles[indexPath.section]]?[indexPath.row] ?? _sortedApps[indexPath.row]
-        case .date: entry = _groupedAppsByDate[_sortedSectionTitles[indexPath.section]]?[indexPath.row] ?? _sortedApps[indexPath.row]
-        }
+        let entry = _entry(at: indexPath)
         
         return UIContextMenuConfiguration(
             identifier: nil,
