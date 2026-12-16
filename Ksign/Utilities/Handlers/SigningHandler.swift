@@ -46,10 +46,9 @@ final class SigningHandler: NSObject {
 		
 		let movedAppURL = _uniqueWorkDir.appendingPathComponent(appUrl.lastPathComponent)
 		
-		print(appUrl)
-		print(movedAppURL)
-		
-		try _fileManager.copyItem(at: appUrl, to: movedAppURL)
+		// A clone: the whole .app in one call, no data copied, and the
+		// imported original stays untouched when signing rewrites the copy.
+		try _fileManager.cloneItem(at: appUrl, to: movedAppURL)
 		_movedAppPath = movedAppURL
 		print("[\(_uuid)] Moved Payload to: \(movedAppURL.path)")
 	}

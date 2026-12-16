@@ -284,7 +284,13 @@ class FilesViewModel: ObservableObject {
         }
         
         do {
-            try fileManager.copyItem(at: sourceURL, to: destinationURL)
+            // The document picker already made a copy in our temp folder:
+            // move that one (a rename) instead of copying it again.
+            if fileManager.isInTemporaryDirectory(sourceURL) {
+                try fileManager.moveItem(at: sourceURL, to: destinationURL)
+            } else {
+                try fileManager.cloneItem(at: sourceURL, to: destinationURL)
+            }
         } catch {
             throw NSError(
                 domain: "FileImportError",

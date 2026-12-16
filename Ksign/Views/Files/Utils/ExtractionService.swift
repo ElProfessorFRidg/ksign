@@ -82,7 +82,7 @@ class ExtractionService {
                 progressCallback?(0.2)
                 
                 let appInPayloadPath = payloadDir.appendingPathComponent(file.name)
-                try FileManager.default.copyItem(at: file.url, to: appInPayloadPath)
+                try FileManager.default.cloneItem(at: file.url, to: appInPayloadPath)
                 
                 progressCallback?(0.4)
 

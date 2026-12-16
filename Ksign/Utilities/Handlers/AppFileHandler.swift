@@ -44,9 +44,7 @@ final class AppFileHandler: NSObject, @unchecked Sendable {
 	func copy() async throws {
 		try _fileManager.createDirectoryIfNeeded(at: _uniqueWorkDir)
 		
-		let temp = _fileManager.temporaryDirectory.resolvingSymlinksInPath().standardizedFileURL.path + "/"
-		let source = _ipa.resolvingSymlinksInPath().standardizedFileURL.path
-		guard source.hasPrefix(temp) else {
+		guard _fileManager.isInTemporaryDirectory(_ipa) else {
 			print("[\(_uuid)] Reading in place: \(_ipa.path)")
 			return
 		}

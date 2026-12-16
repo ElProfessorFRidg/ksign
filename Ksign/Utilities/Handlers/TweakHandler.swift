@@ -117,9 +117,9 @@ class TweakHandler {
 			case "bundle":
 				let destinationURL = _app.appendingPathComponent(url.lastPathComponent)
 				
-				// Use copyItem instead of moveFileIfNeeded to preserve the original file
+				// A clone, not a move: the original file is kept
 				if !_fileManager.fileExists(atPath: destinationURL.path) {
-					try _fileManager.copyItem(at: url, to: destinationURL)
+					try _fileManager.cloneItem(at: url, to: destinationURL)
 				}
 			default:
 				print("Unsupported file type: \(url.lastPathComponent), skipping.")
@@ -149,7 +149,7 @@ class TweakHandler {
 		destinationURL = destinationURL.appendingPathComponent(url.lastPathComponent)
 
 		if !_fileManager.fileExists(atPath: destinationURL.path) {
-			try _fileManager.copyItem(at: url, to: destinationURL)
+			try _fileManager.cloneItem(at: url, to: destinationURL)
 		}
 		
 		guard let appexe = Bundle(url: _app)?.executableURL else {
@@ -203,7 +203,7 @@ class TweakHandler {
 		let destinationURL = _app.appendingPathComponent("Frameworks").appendingPathComponent(url.lastPathComponent)
 
 		if !_fileManager.fileExists(atPath: destinationURL.path) {
-			try _fileManager.copyItem(at: url, to: destinationURL)
+			try _fileManager.cloneItem(at: url, to: destinationURL)
 		}
 		
 		guard
@@ -239,7 +239,7 @@ class TweakHandler {
 		if _fileManager.fileExists(atPath: destinationURL.path) {
 			try _fileManager.removeItem(at: destinationURL)
 		}
-		try _fileManager.copyItem(at: url, to: destinationURL)
+		try _fileManager.cloneItem(at: url, to: destinationURL)
 	}
 	
 	// Read extracted deb file, locate all neccessary contents to copy over to the .app
