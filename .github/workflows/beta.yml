@@ -102,6 +102,11 @@ jobs:
           xcrun swiftc -O -parse-as-library Ksign/Backend/Observable/StoreAction.swift scripts/StoreActionChecks.swift -o "$RUNNER_TEMP/store-checks"
           "$RUNNER_TEMP/store-checks"
 
+      - name: Check signing helpers
+        run: |
+          xcrun swiftc -O -parse-as-library Ksign/Utilities/Handlers/PluginIdentifiers.swift scripts/SigningChecks.swift -o "$RUNNER_TEMP/signing-checks"
+          "$RUNNER_TEMP/signing-checks"
+
       - name: Build
         run: |
           make

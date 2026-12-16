@@ -6,7 +6,7 @@
 //
 
 import Foundation
-import Zsign
+import ZsignC
 import UIKit
 import OSLog
 
@@ -62,9 +62,22 @@ final class SigningHandler: NSObject {
 		guard
 			let infoDictionary = NSDictionary(
 				contentsOf: movedAppPath.appendingPathComponent("Info.plist")
-			)!.mutableCopy() as? NSMutableDictionary
+			)?.mutableCopy() as? NSMutableDictionary
 		else {
 			throw SigningFileHandlerError.infoPlistNotFound
+		}
+		
+		// Before the root changes: its current identifier is the old one.
+		if
+			let identifier = _options.appIdentifier, !identifier.isEmpty,
+			let oldIdentifier = infoDictionary["CFBundleIdentifier"] as? String
+		{
+			PluginIdentifiers.rewriteBundles(
+				in: movedAppPath,
+				old: oldIdentifier,
+				new: identifier,
+				zsignRenames: !_options.onlyModify
+			)
 		}
 		
 		try await _modifyDict(using: infoDictionary, with: _options, to: movedAppPath)
@@ -98,9 +111,8 @@ final class SigningHandler: NSObject {
             try await _locateMachosAndChangeToSDK26(for: movedAppPath)
         }
         
-        if #available(iOS 19, *) {
-            try await _locateMachosAndFixupArm64eSlice(for: movedAppPath)
-        }
+        // On every iOS version, as Feather does since its 2ba66ea.
+        try await _locateMachosAndFixupArm64eSlice(for: movedAppPath)
 		
         let handler = ZsignHandler(appUrl: movedAppPath, options: _options, cert: appCertificate)
         try await handler.disinject()
@@ -116,12 +128,10 @@ final class SigningHandler: NSObject {
 				throw SigningFileHandlerError.missingCertifcate
 			}
 		}
+        // Signing throws before this point when it fails, so a broken copy
+        // never reaches the library.
         try await self.move()
         try await self.addToDatabase()
-
-        if let error = handler.hadError {
-            throw error
-        }
 	}
 	
 	func move() async throws {
@@ -310,7 +320,6 @@ extension SigningHandler {
         }
     }
     
-    @available(iOS 19, *)
     private func _locateMachosAndFixupArm64eSlice(for app: URL) async throws {
         let machoFiles = _enumerateFiles(at: app) {
             $0.hasSuffix(".dylib") || $0.hasSuffix(".framework")

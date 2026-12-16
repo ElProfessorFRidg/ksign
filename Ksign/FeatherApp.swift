@@ -40,6 +40,7 @@ struct FeatherApp: App {
 			.onAppear {
 				accentColorManager.updateGlobalTintColor()
 				if logsManager.isCapturing { logsManager.startCapture() }
+				_reportLibraryReset()
 			}
 			.task {
 				// Sources open instantly: start reading saved copies at launch.
@@ -47,6 +48,20 @@ struct FeatherApp: App {
 			}
 		}
 	}
+	
+	/// Once, when the library could not be opened and was started again.
+	private func _reportLibraryReset() {
+		guard storage.recoveredFromDamage, !Self._resetReported else { return }
+		Self._resetReported = true
+		Task { @MainActor in
+			try? await Task.sleep(nanoseconds: 800_000_000)
+			UIAlertController.showAlertWithOk(
+				title: .localized("Library Reset"),
+				message: .localized("The library was damaged and has been reset. Import your certificates again.")
+			)
+		}
+	}
+	private static var _resetReported = false
 	
 	private func _handleURL(_ url: URL) {
 		if url.scheme == "ksign" {
@@ -58,7 +73,21 @@ struct FeatherApp: App {
 				let fullPath = url.validatedScheme(after: "/install/"),
 				let downloadURL = URL(string: fullPath)
 			{
-				_ = DownloadManager.shared.startDownload(from: downloadURL, id: "FeatherManualDownload_\(UUID().uuidString)")
+				// Any web page can open this link: ask before downloading.
+				let message = String.localized("Do you want to download and install this file?") + "\n\n" + downloadURL.absoluteString
+				Task { @MainActor in
+					// Opened at launch: let the window appear first.
+					try? await Task.sleep(nanoseconds: 300_000_000)
+					UIAlertController.showAlertWithCancel(
+						title: .localized("Install"),
+						message: message,
+						actions: [
+							UIAlertAction(title: .localized("Download"), style: .default) { _ in
+								_ = DownloadManager.shared.startDownload(from: downloadURL, id: "FeatherManualDownload_\(UUID().uuidString)")
+							}
+						]
+					)
+				}
 			}
 		} else {
 			if url.pathExtension == "ipa" || url.pathExtension == "tipa" {

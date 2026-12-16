@@ -624,6 +624,16 @@
         }
       }
     },
+    "Do you want to download and install this file?" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Télécharger et installer ce fichier ?"
+          }
+        }
+      }
+    },
     "Download" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -734,6 +744,16 @@
         }
       }
     },
+    "Library Reset" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bibliothèque réinitialisée"
+          }
+        }
+      }
+    },
     "More" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -778,6 +798,16 @@
         }
       }
     },
+    "Remove Files Outside the Library" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Supprimer les fichiers hors bibliothèque"
+          }
+        }
+      }
+    },
     "Remove Kept Packages" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -818,6 +848,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Fichiers temporaires"
+          }
+        }
+      }
+    },
+    "The library was damaged and has been reset. Import your certificates again." : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "La bibliothèque était endommagée et a été réinitialisée. Importe à nouveau tes certificats."
           }
         }
       }

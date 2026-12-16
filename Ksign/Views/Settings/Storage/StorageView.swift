@@ -27,6 +27,10 @@ struct StorageView: View {
 		var temporary: Int64 = 0
 		/// Downloaded copies that also exist signed, same version.
 		var redundant: [String] = []
+		/// App folders no longer in the library (left by a reset library or an
+		/// interrupted import).
+		var orphans: [URL] = []
+		var orphanBytes: Int64 = 0
 
 		var signed: Int64 { apps.filter(\.isSigned).reduce(0) { $0 + $1.appBytes } }
 		var downloaded: Int64 { apps.filter { !$0.isSigned }.reduce(0) { $0 + $1.appBytes } }
@@ -39,6 +43,7 @@ struct StorageView: View {
 
 	@State private var _usage: Usage?
 	@State private var _isConfirmingRemoval = false
+	@State private var _isConfirmingOrphans = false
 
 	var body: some View {
 		NBList(.localized("Storage")) {
@@ -73,6 +78,17 @@ struct StorageView: View {
 						)
 					}
 					.disabled(usage.redundant.isEmpty)
+
+					if !usage.orphans.isEmpty {
+						Button(role: .destructive) {
+							_isConfirmingOrphans = true
+						} label: {
+							Label(
+								String.localized("Remove Files Outside the Library") + " (\(Self.format(usage.orphanBytes)))",
+								systemImage: "questionmark.folder"
+							)
+						}
+					}
 				}
 
 				Section(.localized("Apps")) {
@@ -104,6 +120,15 @@ struct StorageView: View {
 		) {
 			Button(.localized("Delete"), role: .destructive) {
 				_removeRedundant()
+			}
+		}
+		.confirmationDialog(
+			.localized("Remove Files Outside the Library"),
+			isPresented: $_isConfirmingOrphans,
+			titleVisibility: .visible
+		) {
+			Button(.localized("Delete"), role: .destructive) {
+				_removeOrphans()
 			}
 		}
 		.task { await _load() }
@@ -148,6 +173,7 @@ struct StorageView: View {
 		}
 		let archives = fileManager.archives
 		let temporary = fileManager.temporaryDirectory
+		let roots = [fileManager.signed, fileManager.unsigned]
 
 		let usage = await Task.detached(priority: .userInitiated) { () -> Usage in
 			let fileManager = FileManager.default
@@ -170,11 +196,42 @@ struct StorageView: View {
 			usage.redundant = refs
 				.filter { !$0.isSigned && !$0.identifier.isEmpty && signedVersions.contains("\($0.identifier)@\($0.version)") }
 				.map(\.uuid)
+			
+			// Folders with no library entry. Recent ones are skipped: an import
+			// or signing in progress creates its folder before its entry.
+			// By folder name (the app's uuid), per root: no path spelling issues.
+			let known = [Set(refs.filter(\.isSigned).map(\.uuid)), Set(refs.filter { !$0.isSigned }.map(\.uuid))]
+			let settled = Date().addingTimeInterval(-15 * 60)
+			for (root, known) in zip(roots, known) {
+				let folders = (try? fileManager.contentsOfDirectory(
+					at: root,
+					includingPropertiesForKeys: [.contentModificationDateKey],
+					options: [.skipsHiddenFiles]
+				)) ?? []
+				for folder in folders where !known.contains(folder.lastPathComponent) {
+					let modified = (try? folder.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate ?? .distantPast
+					guard modified < settled else { continue }
+					usage.orphans.append(folder)
+					usage.orphanBytes += fileManager.allocatedSize(of: folder)
+				}
+			}
 			return usage
 		}.value
 		_usage = usage
 	}
 
+	private func _removeOrphans() {
+		guard let orphans = _usage?.orphans, !orphans.isEmpty else { return }
+		Task {
+			await Task.detached(priority: .userInitiated) {
+				for folder in orphans {
+					try? FileManager.default.removeItem(at: folder)
+				}
+			}.value
+			await _load()
+		}
+	}
+	
 	private func _removeRedundant() {
 		guard let ids = _usage?.redundant, !ids.isEmpty else { return }
 		let request = NSFetchRequest<Imported>(entityName: "Imported")
