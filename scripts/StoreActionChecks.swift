@@ -74,7 +74,9 @@ enum StoreActionChecks {
 		let phone = ScreenshotGeometry.cellSize(ratio: ScreenshotGeometry.phoneRatio, maxWidth: 361)
 		let wide = ScreenshotGeometry.cellSize(ratio: 2048.0 / 1536.0, maxWidth: 361)
 		let broken = ScreenshotGeometry.cellSize(ratio: .nan, maxWidth: 361)
-		if phone != CGSize(width: 185, height: 400) || wide != CGSize(width: 361, height: 400) || broken != phone {
+		// Compared field by field: CGSize is Equatable only with CoreGraphics imported on macOS.
+		func same(_ a: CGSize, _ w: CGFloat, _ h: CGFloat) -> Bool { a.width == w && a.height == h }
+		if !same(phone, 185, 400) || !same(wide, 361, 400) || !same(broken, 185, 400) {
 			print("FAIL screenshot cells: \(phone) \(wide) \(broken)"); exit(1)
 		}
 		print("StoreAction checks passed (\(cases.count) actions, 13 version pairs, updates, screenshot cells)")
