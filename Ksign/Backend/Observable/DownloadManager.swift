@@ -72,6 +72,16 @@ class DownloadManager: NSObject, ObservableObject {
 	
     private var _session: URLSession!
     
+    /// The system progress (iOS 26) and the silent audio (before) end with
+    /// the download: the progress rarely reaches exactly 100 % (no size
+    /// from the server, last extraction step), so it is closed here.
+    fileprivate func _finishBackgroundWork(for id: String, success: Bool) {
+        if #available(iOS 26.0, *) {
+            BackgroundTaskManager.shared.stopTask(for: id, success: success)
+        }
+        _updateBackgroundAudioState()
+    }
+    
     private func _updateBackgroundAudioState() {
         if #unavailable(iOS 26.0){
             if !downloads.isEmpty {
@@ -254,6 +264,7 @@ extension DownloadManager: URLSessionDownloadDelegate {
 			DispatchQueue.main.async {
 				if let dl = dl, let index = DownloadManager.shared.getDownloadIndex(by: dl.id) {
 					DownloadManager.shared.downloads.remove(at: index)
+					DownloadManager.shared._finishBackgroundWork(for: dl.id, success: err == nil)
 				}
 				if err == nil {
 					self._notifyDownloadCompleted(fileName: url.lastPathComponent)
@@ -333,6 +344,7 @@ extension DownloadManager: URLSessionDownloadDelegate {
 		DispatchQueue.main.async {
 			if let index = self.getDownloadIndex(by: download.id) {
 				self.downloads.remove(at: index)
+				self._finishBackgroundWork(for: download.id, success: false)
 			}
 		}
     }

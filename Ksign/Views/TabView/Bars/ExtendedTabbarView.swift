@@ -7,7 +7,9 @@
 //
 
 import SwiftUI
+import Combine
 import NukeUI
+import Nuke
 
 @available(iOS 18, *)
 struct ExtendedTabbarView: View {
@@ -16,6 +18,7 @@ struct ExtendedTabbarView: View {
 	@StateObject var viewModel = SourcesViewModel.shared
 	
 	@State private var _isAddingPresenting = false
+	@State private var _updateCount = 0
 	
 	@FetchRequest(
 		entity: AltSource.entity(),
@@ -29,6 +32,7 @@ struct ExtendedTabbarView: View {
 				Tab(tab.title, systemImage: tab.icon) {
 					TabEnum.view(for: tab)
 				}
+				.badge(tab == .appstore ? _updateCount : 0)
 			}
 			
 			ForEach(TabEnum.customizableTabs, id: \.hashValue) { tab in
@@ -73,6 +77,9 @@ struct ExtendedTabbarView: View {
 		}
 		.tabViewStyle(.sidebarAdaptable)
 		.tabViewCustomization($customization)
+		.onReceive(AppPresenceStore.shared.$updates.map(\.count).removeDuplicates()) { count in
+			_updateCount = count
+		}
 		.sheet(isPresented: $_isAddingPresenting) {
 			SourcesAddView()
 				.presentationDetents([.medium])
@@ -85,14 +92,17 @@ struct ExtendedTabbarView: View {
 			Text(title)
 		} icon: {
 			if let iconURL = iconUrl {
-				LazyImage(url: iconURL) { state in
+				LazyImage(request: ImageRequest(
+					url: iconURL,
+					processors: [.resize(width: 14), .circle()],
+					userInfo: [.thumbnailKey: ImageRequest.ThumbnailOptions(size: CGSize(width: 14, height: 14))]
+				)) { state in
 					if let image = state.image {
 						image
 					} else {
 						standardIcon
 					}
 				}
-				.processors([.resize(width: 14), .circle()])
 			} else {
 				standardIcon
 			}

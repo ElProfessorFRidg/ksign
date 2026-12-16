@@ -7,7 +7,7 @@
 
 import Foundation.NSURL
 import UIKit.UIImage
-import Zsign
+import ZsignC
 import NimbleJSON
 import AltSourceKit
 import IDeviceSwift
@@ -18,7 +18,8 @@ enum FR {
 		download: Download? = nil,
 		completion: @escaping (Error?) -> Void
 	) {
-		Task.detached {
+		// The user is waiting on these: not the default (lower) priority.
+		Task.detached(priority: .userInitiated) {
 			let handler = AppFileHandler(file: ipa, download: download)
 			
 			do {
@@ -47,7 +48,7 @@ enum FR {
 		certificate: CertificatePair?,
 		completion: @escaping (Error?) -> Void
 	) {
-		Task.detached {
+		Task.detached(priority: .userInitiated) {
 			let handler = SigningHandler(app: app, options: options)
 			if !options.onlyModify {
 				handler.appCertificate = certificate
@@ -58,6 +59,11 @@ enum FR {
 				try await handler.copy()
 				try await handler.modify()
                 try? await handler.clean()
+				// Package it now, in the background: when the user taps Install
+				// (or Sign & Install continues), the .ipa is ready or in progress.
+				if let appUrl = handler.signedAppURL {
+					await PackagingQueue.shared.prepare(appUrl, level: ArchiveHandler.getCompressionLevel())
+				}
 				
 				await MainActor.run {
 					completion(nil)
@@ -107,10 +113,10 @@ enum FR {
 		using provision: URL
 	) -> Bool {
 		defer {
-			password_check_fix_WHAT_THE_FUCK_free(provision.path)
+			password_check_fix_free(provision.path)
 		}
 		
-		password_check_fix_WHAT_THE_FUCK(provision.path)
+		password_check_fix(provision.path)
 		
 		if (!p12_password_check(key.path, password)) {
 			return false
@@ -199,7 +205,7 @@ enum FR {
 			do {
 				// Download once, decode off the main thread, then hand the result to the
 				// sources list so the new source shows without a second download.
-				let data = try await _sourceFetchService.fetchData(from: url, refresh: true)
+				guard case let .modified(data, validators) = try await _sourceFetchService.fetchConditional(from: url, validators: nil) else { return }
 				let repository = try await _decodeRepository(data)
 				let id = repository.id ?? url.absoluteString
 				
@@ -207,7 +213,7 @@ enum FR {
 					UIAlertController.showAlertWithOk(title: "Error", message: "Repository already added.")
 					return
 				}
-				SourcesViewModel.shared.prime(repository, data: data, for: url)
+				SourcesViewModel.shared.prime(repository, data: data, validators: validators, for: url)
 				// Core Data's view context must be used on the main thread.
 				Storage.shared.addSource(url, repository: repository, id: id) { _ in
 					competion()
@@ -218,7 +224,7 @@ enum FR {
 		}
 	}
 	
-	private static let _sourceFetchService = NBFetchService()
+	private static let _sourceFetchService = NBFetchService.uncached()
 	
 	private static func _decodeRepository(_ data: Data) async throws -> ASRepository {
 		if let repository = ASRepository.fastDecode(data) { return repository }

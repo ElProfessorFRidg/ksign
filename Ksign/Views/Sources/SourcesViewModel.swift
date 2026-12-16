@@ -15,6 +15,18 @@ import CryptoKit
 /// while the network revalidates it, instead of waiting for a full download
 /// and decode on every launch.
 enum SourceDiskCache {
+    /// Stored next to each body: what is needed to revalidate it with a 304
+    /// and to compare it with a new body without hashing the old one again.
+    struct Meta: Codable, Sendable {
+        var etag: String?
+        var lastModified: String?
+        var digest: Data?
+
+        var validators: NBFetchService.Validators {
+            .init(etag: etag, lastModified: lastModified)
+        }
+    }
+
     private static let directory: URL = {
         let base = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
         let directory = base.appendingPathComponent("KsignSourceSnapshots", isDirectory: true)
@@ -22,22 +34,49 @@ enum SourceDiskCache {
         return directory
     }()
 
-    private static func fileURL(for url: URL) -> URL {
+    private static func fileURL(for url: URL, extension pathExtension: String) -> URL {
         let digest = SHA256.hash(data: Data(url.absoluteString.utf8))
         let name = digest.map { String(format: "%02x", $0) }.joined()
-        return directory.appendingPathComponent(name + ".json")
+        return directory.appendingPathComponent(name).appendingPathExtension(pathExtension)
     }
 
+    /// Memory-mapped: the pages are only read while the parser walks them.
     static func read(_ url: URL) -> Data? {
-        try? Data(contentsOf: fileURL(for: url), options: .mappedIfSafe)
+        try? Data(contentsOf: fileURL(for: url, extension: "json"), options: .alwaysMapped)
     }
 
-    static func write(_ data: Data, for url: URL) {
-        try? data.write(to: fileURL(for: url), options: .atomic)
+    static func readMeta(_ url: URL) -> Meta? {
+        guard let data = try? Data(contentsOf: fileURL(for: url, extension: "meta")) else { return nil }
+        return try? PropertyListDecoder().decode(Meta.self, from: data)
+    }
+
+    static func write(_ data: Data, meta: Meta, for url: URL) {
+        try? data.write(to: fileURL(for: url, extension: "json"), options: .atomic)
+        writeMeta(meta, for: url)
+    }
+
+    static func writeMeta(_ meta: Meta, for url: URL) {
+        let encoder = PropertyListEncoder()
+        encoder.outputFormat = .binary
+        guard let data = try? encoder.encode(meta) else { return }
+        try? data.write(to: fileURL(for: url, extension: "meta"), options: .atomic)
     }
 
     static func remove(_ url: URL) {
-        try? FileManager.default.removeItem(at: fileURL(for: url))
+        try? FileManager.default.removeItem(at: fileURL(for: url, extension: "json"))
+        try? FileManager.default.removeItem(at: fileURL(for: url, extension: "meta"))
+    }
+
+    static func removeAll() {
+        let files = (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)) ?? []
+        for file in files {
+            try? FileManager.default.removeItem(at: file)
+        }
+    }
+
+    static var totalSize: Int {
+        let files = (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: [.fileSizeKey])) ?? []
+        return files.reduce(0) { $0 + ((try? $1.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0) }
     }
 }
 
@@ -54,11 +93,12 @@ final class SourcesViewModel: ObservableObject {
         let task: Task<Void, Never>
     }
 
-    private let _dataService = NBFetchService()
+    private let _dataService = NBFetchService.uncached()
     /// One request per URL, shared by every caller (list, opened source, App Store tab).
     private var _inFlight: [URL: InFlight] = [:]
     private var _repositories: [URL: ASRepository] = [:]
-    private var _digests: [URL: SHA256Digest] = [:]
+    private var _digests: [URL: Data] = [:]
+    private var _validators: [URL: NBFetchService.Validators] = [:]
     private var _owners: [URL: Set<AltSource>] = [:]
     private var _stamps: [URL: Int] = [:]
     private var _activeLoads = 0 {
@@ -90,6 +130,7 @@ final class SourcesViewModel: ObservableObject {
         for url in _repositories.keys where !urls.contains(url) {
             _repositories.removeValue(forKey: url)
             _digests.removeValue(forKey: url)
+            _validators.removeValue(forKey: url)
             _stamps.removeValue(forKey: url)
             SourceDiskCache.remove(url)
         }
@@ -105,9 +146,12 @@ final class SourcesViewModel: ObservableObject {
     }
 
     /// A source that was just downloaded to be added is shown without downloading it again.
-    func prime(_ repository: ASRepository, data: Data, for url: URL) {
-        _publish(repository, digest: SHA256.hash(data: data), for: url)
-        Task.detached(priority: .utility) { SourceDiskCache.write(data, for: url) }
+    func prime(_ repository: ASRepository, data: Data, validators: NBFetchService.Validators, for url: URL) {
+        let digest = Data(SHA256.hash(data: data))
+        _validators[url] = validators
+        _publish(repository, digest: digest, for: url)
+        let meta = SourceDiskCache.Meta(etag: validators.etag, lastModified: validators.lastModified, digest: digest)
+        Task.detached(priority: .utility) { SourceDiskCache.write(data, meta: meta, for: url) }
     }
 
     /// Opening a source loads it right away instead of waiting behind every other source.
@@ -188,30 +232,43 @@ final class SourcesViewModel: ObservableObject {
     }
 
     private func _fetch(_ url: URL, refresh: Bool, service: NBFetchService) async {
-        // 1. Show the last good copy immediately (decoded off the main thread).
+        // 1. Show the last good copy immediately (parsed off the main thread).
         if _repositories[url] == nil, let snapshot = await Self._decodeSnapshot(of: url), _repositories[url] == nil {
-            _publish(snapshot.repository, digest: snapshot.digest, for: url)
+            _validators[url] = snapshot.meta.validators
+            _publish(snapshot.repository, digest: snapshot.meta.digest, for: url)
         }
 
-        // 2. Revalidate over the network. Previously loaded content stays visible on failure.
+        // 2. Revalidate. With an ETag or Last-Modified the server answers 304 when
+        //    nothing changed: no body, no hash, no parse. Content stays on failure.
         do {
-            let data = try await service.fetchData(from: url, refresh: refresh)
-            let digest = SHA256.hash(data: data)
-            errors.removeValue(forKey: url)
-            // Unchanged source: skip a second decode and a table reload.
-            if let current = _repositories[url], _digests[url] == digest {
-                _assignMissingOwners(of: url, to: current)
-                return
+            let validators = _repositories[url] != nil ? _validators[url] : nil
+            switch try await service.fetchConditional(from: url, validators: validators) {
+            case .notModified:
+                errors.removeValue(forKey: url)
+                if let current = _repositories[url] {
+                    _assignMissingOwners(of: url, to: current)
+                }
+            case .modified(let data, let newValidators):
+                errors.removeValue(forKey: url)
+                let digest = await Self._digest(data)
+                _validators[url] = newValidators
+                let meta = SourceDiskCache.Meta(etag: newValidators.etag, lastModified: newValidators.lastModified, digest: digest)
+                // Same body under new validators: keep the parsed copy.
+                if let current = _repositories[url], _digests[url] == digest {
+                    _assignMissingOwners(of: url, to: current)
+                    Task.detached(priority: .utility) { SourceDiskCache.writeMeta(meta, for: url) }
+                    return
+                }
+                let repository = try await Self._decode(data)
+                _publish(repository, digest: digest, for: url)
+                Task.detached(priority: .utility) { SourceDiskCache.write(data, meta: meta, for: url) }
             }
-            let repository = try await Self._decode(data)
-            _publish(repository, digest: digest, for: url)
-            Task.detached(priority: .utility) { SourceDiskCache.write(data, for: url) }
         } catch {
             errors[url] = error.localizedDescription
         }
     }
 
-    private func _publish(_ repository: ASRepository, digest: SHA256Digest, for url: URL) {
+    private func _publish(_ repository: ASRepository, digest: Data?, for url: URL) {
         _repositories[url] = repository
         _digests[url] = digest
         _stamps[url, default: 0] += 1
@@ -240,11 +297,20 @@ final class SourcesViewModel: ObservableObject {
         return try NBFetchService.decode(ASRepository.self, from: data)
     }
 
-    private nonisolated static func _decodeSnapshot(of url: URL) async -> (repository: ASRepository, digest: SHA256Digest)? {
+    private nonisolated static func _digest(_ data: Data) async -> Data {
+        Data(SHA256.hash(data: data))
+    }
+
+    private nonisolated static func _decodeSnapshot(of url: URL) async -> (repository: ASRepository, meta: SourceDiskCache.Meta)? {
         guard
             let data = SourceDiskCache.read(url),
             let repository = ASRepository.fastDecode(data) ?? (try? NBFetchService.decode(ASRepository.self, from: data))
         else { return nil }
-        return (repository, SHA256.hash(data: data))
+        // Older snapshots have no stored digest: compute it once.
+        var meta = SourceDiskCache.readMeta(url) ?? SourceDiskCache.Meta()
+        if meta.digest == nil {
+            meta.digest = Data(SHA256.hash(data: data))
+        }
+        return (repository, meta)
     }
 }

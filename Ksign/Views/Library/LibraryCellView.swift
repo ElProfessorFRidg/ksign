@@ -152,12 +152,28 @@ extension LibraryCellView {
 		}
 	}
 	
+	/// Opens the app; when it does not open (deleted, or its signature is no
+	/// longer accepted) offers to install this copy instead.
+	private func _open(_ id: String) {
+		AppPresenceStore.shared.open(id) {
+			UIAlertController.showAlertWithCancel(
+				title: .localized("Couldn't open ‘%@’", arguments: app.name ?? id),
+				message: nil,
+				actions: [
+					UIAlertAction(title: .localized("Install"), style: .default) { _ in
+						selectedInstallAppPresenting = AnyApp(base: app)
+					}
+				]
+			)
+		}
+	}
+	
 	@ViewBuilder
 	private func _contextActionsExtra(for app: AppInfoPresentable) -> some View {
 		if app.isSigned {
 			if let id = app.identifier {
 				Button(.localized("Open"), systemImage: "app.badge.checkmark") {
-					UIApplication.openApp(with: id)
+					_open(id)
 				}
 			}
 			Button(.localized("Install"), systemImage: "square.and.arrow.down") {
@@ -185,7 +201,7 @@ extension LibraryCellView {
 			
 			if let id = app.identifier {
 				Button(.localized("Open")) {
-					UIApplication.openApp(with: id)
+					_open(id)
 				}
 			}
 			

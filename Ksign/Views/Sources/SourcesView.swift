@@ -28,8 +28,28 @@ struct SourcesView: View {
 	) private var _sources: FetchedResults<AltSource>
 	
 	// MARK: Body
+	/// Pushed from the App Store tab, which already has a navigation stack:
+	/// a second stack inside it doubled the bars and search fields while
+	/// swiping back.
+	var embedded = false
+	
 	var body: some View {
-		NBNavigationView(.localized("Sources")) {
+		Group {
+			if embedded {
+				_content
+					.navigationTitle(.localized("Sources"))
+			} else {
+				NBNavigationView(.localized("Sources")) {
+					_content
+				}
+			}
+		}
+		.task(id: Array(_sources)) {
+			await viewModel.fetchSources(_sources)
+		}
+	}
+	
+	private var _content: some View {
 			NBListAdaptable {
 				Section {
 					NavigationLink {
@@ -95,9 +115,5 @@ struct SourcesView: View {
 			.refreshable {
 				await viewModel.fetchSources(_sources, refresh: true)
 			}
-		}
-		.task(id: Array(_sources)) {
-			await viewModel.fetchSources(_sources)
-		}
 	}
 }

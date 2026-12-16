@@ -31,17 +31,81 @@ public final class NBFetchService: @unchecked Sendable {
         self.session = session
     }
 
-    public init() {
+    /// One session for every `NBFetchService()`. Views used to create a service
+    /// (and so a URLSession with its own cache) on every SwiftUI rebuild; a session
+    /// lives until it is invalidated, so each one leaked.
+    private static let sharedSession: URLSession = {
         let configuration = URLSessionConfiguration.default
         configuration.urlCache = URLCache(
-            memoryCapacity: 16 * 1024 * 1024,
-            diskCapacity: 128 * 1024 * 1024,
+            memoryCapacity: 4 * 1024 * 1024,
+            diskCapacity: 32 * 1024 * 1024,
             diskPath: "KsignSourceResponses"
         )
         configuration.timeoutIntervalForRequest = 30
         configuration.timeoutIntervalForResource = 60
         configuration.httpMaximumConnectionsPerHost = 6
-        session = URLSession(configuration: configuration)
+        return URLSession(configuration: configuration)
+    }()
+
+    /// Sources keep their own copy on disk and revalidate it with ETag /
+    /// Last-Modified, so this session has no URL cache (no second copy).
+    private static let uncachedSession: URLSession = {
+        let configuration = URLSessionConfiguration.default
+        configuration.urlCache = nil
+        configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
+        configuration.timeoutIntervalForRequest = 30
+        configuration.timeoutIntervalForResource = 120
+        configuration.httpMaximumConnectionsPerHost = 6
+        return URLSession(configuration: configuration)
+    }()
+
+    public init() {
+        session = Self.sharedSession
+    }
+
+    /// A service for callers that cache responses themselves.
+    public static func uncached() -> NBFetchService {
+        NBFetchService(session: uncachedSession)
+    }
+
+    /// HTTP validators of a response, kept to revalidate it later.
+    public struct Validators: Codable, Sendable, Equatable {
+        public var etag: String?
+        public var lastModified: String?
+
+        public init(etag: String? = nil, lastModified: String? = nil) {
+            self.etag = etag
+            self.lastModified = lastModified
+        }
+
+        public var isEmpty: Bool { etag == nil && lastModified == nil }
+    }
+
+    public enum ConditionalResult: Sendable {
+        /// 304: the copy the caller holds is current. No body was transferred.
+        case notModified
+        case modified(Data, Validators)
+    }
+
+    /// GET with If-None-Match / If-Modified-Since when validators are given.
+    public func fetchConditional(from url: URL, validators: Validators?) async throws -> ConditionalResult {
+        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 30)
+        if let etag = validators?.etag {
+            request.setValue(etag, forHTTPHeaderField: "If-None-Match")
+        }
+        if let lastModified = validators?.lastModified {
+            request.setValue(lastModified, forHTTPHeaderField: "If-Modified-Since")
+        }
+        let (data, response) = try await session.data(for: request)
+        let http = response as? HTTPURLResponse
+        if http?.statusCode == 304, validators?.isEmpty == false {
+            return .notModified
+        }
+        try Self.validate(data, response: response)
+        return .modified(data, Validators(
+            etag: http?.value(forHTTPHeaderField: "ETag"),
+            lastModified: http?.value(forHTTPHeaderField: "Last-Modified")
+        ))
     }
 
     private func request(for url: URL, refresh: Bool) -> URLRequest {

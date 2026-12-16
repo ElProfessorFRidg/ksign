@@ -15,6 +15,9 @@ struct SourceAppsTableRepresentableView: UIViewRepresentable {
     @Binding var searchText: String
     @Binding var sortOption: SourceAppsView.SortOption
     @Binding var sortAscending: Bool
+    var presenceFilter: AppPresenceStore.Filter = .all
+    /// Changes when what is installed changes, while a filter is on.
+    var presenceRevision: Int = 0
     var onSelect: (SourceAppsView.SourceAppRoute) -> Void
     var onSelectNews: (ASRepository.News) -> Void = { _ in }
     
@@ -49,6 +52,10 @@ struct SourceAppsTableRepresentableView: UIViewRepresentable {
         let searchChanged = context.coordinator.searchText != searchText
         let sortOptionChanged = context.coordinator.sortOption != sortOption
         let sortDirectionChanged = context.coordinator.sortAscending != sortAscending
+        let filterChanged = context.coordinator.presenceFilter != presenceFilter
+            || context.coordinator.presenceRevision != presenceRevision
+        context.coordinator.presenceFilter = presenceFilter
+        context.coordinator.presenceRevision = presenceRevision
         
         context.coordinator.revision = revision
         context.coordinator.sources = sources
@@ -64,7 +71,7 @@ struct SourceAppsTableRepresentableView: UIViewRepresentable {
             context.coordinator.reloadEntries()
         }
         
-        if sourcesChanged || searchChanged || sortOptionChanged || sortDirectionChanged {
+        if sourcesChanged || searchChanged || sortOptionChanged || sortDirectionChanged || filterChanged {
             context.coordinator.invalidateCache()
         }
     }
@@ -87,6 +94,8 @@ extension SourceAppsTableRepresentableView { class Coordinator: NSObject, UITabl
     var searchText: String
     var sortOption: SourceAppsView.SortOption
     var sortAscending: Bool
+    var presenceFilter: AppPresenceStore.Filter = .all
+    var presenceRevision = 0
     let onSelect: (SourceAppsView.SourceAppRoute) -> Void
     private var newsHeader: UIHostingController<SourceNewsView>?
 
@@ -101,35 +110,60 @@ extension SourceAppsTableRepresentableView { class Coordinator: NSObject, UITabl
         header.rootView = rootView
         header.view.backgroundColor = .clear
         header.view.autoresizingMask = [.flexibleWidth]
+        // The table already insets its content: safe-area insets arriving
+        // after the first layout shifted the cards once they were on screen.
+        if #available(iOS 16.4, *) {
+            header.safeAreaRegions = []
+        }
         let width = tableView.bounds.width > 0 ? tableView.bounds.width : UIScreen.main.bounds.width
-        header.view.frame = CGRect(x: 0, y: 0, width: width, height: 161)
+        // Laid out at its final size before it is shown, outside any animation.
+        UIView.performWithoutAnimation {
+            header.view.frame = CGRect(x: 0, y: 0, width: width, height: 161)
+            header.view.layoutIfNeeded()
+            if tableView.tableHeaderView !== header.view {
+                tableView.tableHeaderView = header.view
+            }
+        }
         newsHeader = header
-        tableView.tableHeaderView = header.view
     }
 
     
     typealias Entry = (source: ASRepository, app: ASRepository.App)
     
-    private var _groupedAppsByNameFirstLetter: [String: [Entry]] = [:]
-    private var _groupedAppsByDate: [String: [Entry]] = [:]
+    /// 8 bytes per app instead of a 520-byte copy of the source and the app:
+    /// on a 10,885-app source each list (all, sorted, sections) was ~5.7 MB.
+    struct Ref {
+        let source: Int32
+        let app: Int32
+    }
+    
+    private var _groupedAppsByNameFirstLetter: [String: [Ref]] = [:]
+    private var _groupedAppsByDate: [String: [Ref]] = [:]
     private var _sortedSectionTitles: [String] = []
     
-    private var _cachedSortedApps: [Entry] = []
+    private var _cachedSortedApps: [Ref] = []
     weak var uiTableView: UITableView?
     
     // Built once per sources revision, not on every keystroke or sort change.
-    private var _entries: [Entry] = []
+    private var _entries: [Ref] = []
     private var _nameKeys: [String]?
     private var _dates: [Date]?
     private var _searchBlob: [UInt8] = []
     private var _searchStarts: [Int] = []
+    /// End of the name, then of the developer and bundle ID, for each app in the blob.
+    private var _searchNameEnds: [Int] = []
+    private var _searchIDEnds: [Int] = []
     private var _searchIndexValid = false
     
-    private var _sortedApps: [Entry] {
-        if !_cachedSortedApps.isEmpty {
+    /// Also true for an empty result (a filter with no match), so it is not
+    /// recomputed on every table callback.
+    private var _sortedAppsValid = false
+    private var _sortedApps: [Ref] {
+        if _sortedAppsValid {
             return _cachedSortedApps
         }
         _cachedSortedApps = _calculateSortedApps()
+        _sortedAppsValid = true
         return _cachedSortedApps
     }
     
@@ -155,11 +189,20 @@ extension SourceAppsTableRepresentableView { class Coordinator: NSObject, UITabl
     
     /// Call when `sources` changes.
     func reloadEntries() {
-        _entries = sources.flatMap { source in source.apps.map { (source: source, app: $0) } }
+        var refs: [Ref] = []
+        refs.reserveCapacity(sources.reduce(0) { $0 + $1.apps.count })
+        for (sourceIndex, source) in sources.enumerated() {
+            for appIndex in source.apps.indices {
+                refs.append(Ref(source: Int32(sourceIndex), app: Int32(appIndex)))
+            }
+        }
+        _entries = refs
         _nameKeys = nil
         _dates = nil
         _searchBlob = []
         _searchStarts = []
+        _searchNameEnds = []
+        _searchIDEnds = []
         _searchIndexValid = false
     }
     
@@ -171,14 +214,18 @@ extension SourceAppsTableRepresentableView { class Coordinator: NSObject, UITabl
     /// localized comparison for app names, about 15x faster on 10,000 apps.
     private var _sortKeys: [String] {
         if let keys = _nameKeys { return keys }
-        let keys = _entries.map { Self._fold(($0.app.name ?? "").trimmingCharacters(in: .whitespacesAndNewlines)) }
+        var keys: [String] = []
+        keys.reserveCapacity(_entries.count)
+        _forEachApp { keys.append(Self._fold(($0.name ?? "").trimmingCharacters(in: .whitespacesAndNewlines))) }
         _nameKeys = keys
         return keys
     }
     
     private var _appDates: [Date] {
         if let dates = _dates { return dates }
-        let dates = _entries.map { $0.app.currentDate?.date ?? .distantPast }
+        var dates: [Date] = []
+        dates.reserveCapacity(_entries.count)
+        _forEachApp { dates.append($0.currentDate?.date ?? .distantPast) }
         _dates = dates
         return dates
     }
@@ -189,57 +236,146 @@ extension SourceAppsTableRepresentableView { class Coordinator: NSObject, UITabl
     private func _buildSearchIndex() {
         var blob: [UInt8] = []
         var starts: [Int] = []
+        var nameEnds: [Int] = []
+        var idEnds: [Int] = []
         starts.reserveCapacity(_entries.count)
-        for entry in _entries {
+        nameEnds.reserveCapacity(_entries.count)
+        idEnds.reserveCapacity(_entries.count)
+        func append(_ field: String?) {
+            guard let field, !field.isEmpty else { return }
+            blob.append(contentsOf: Self._fold(field).utf8)
+            blob.append(0)
+        }
+        // Name first, then developer and bundle ID, then the texts: the first
+        // match of an app tells how relevant it is.
+        _forEachApp { app in
             starts.append(blob.count)
-            let app = entry.app
-            for field in [app.name, app.description, app.subtitle, app.localizedDescription] {
-                guard let field, !field.isEmpty else { continue }
-                blob.append(contentsOf: Self._fold(field).utf8)
-                blob.append(0)
-            }
+            append(app.name)
+            nameEnds.append(blob.count)
+            append(app.developer)
+            append(app.id)
+            idEnds.append(blob.count)
+            append(app.subtitle)
+            append(app.description)
+            append(app.localizedDescription)
             blob.append(0)
         }
         _searchBlob = blob
         _searchStarts = starts
+        _searchNameEnds = nameEnds
+        _searchIDEnds = idEnds
         _searchIndexValid = true
     }
     
-    private func _matchingIndices() -> [Int] {
-        let needle = Array(Self._fold(searchText).utf8)
-        guard !needle.isEmpty else { return Array(_entries.indices) }
+    /// Matching apps in `_entries` order, with how well each matched:
+    /// 0 name starts with the text, 1 a word of the name does, 2 the name
+    /// contains it, 3 developer or bundle ID, 4 subtitle or description.
+    private func _matchingIndices() -> (indices: [Int], ranks: [UInt8]) {
+        let needle = Array(Self._fold(searchText.trimmingCharacters(in: .whitespacesAndNewlines)).utf8)
+        guard !needle.isEmpty else { return (Array(_entries.indices), []) }
         if !_searchIndexValid { _buildSearchIndex() }
         
         let starts = _searchStarts
+        let nameEnds = _searchNameEnds
+        let idEnds = _searchIDEnds
         var hits: [Int] = []
+        var ranks: [UInt8] = []
         _searchBlob.withUnsafeBufferPointer { haystack in
             needle.withUnsafeBufferPointer { pattern in
                 guard let base = haystack.baseAddress, let patternBase = pattern.baseAddress else { return }
+                @inline(__always) func isWordByte(_ byte: UInt8) -> Bool {
+                    // Letters, digits and any non-ASCII byte (part of a letter).
+                    byte >= 0x80 || (byte >= 0x30 && byte <= 0x39) || (byte >= 0x61 && byte <= 0x7A)
+                }
                 var position = 0
                 var entry = 0
                 while position < haystack.count,
                       let found = memmem(base + position, haystack.count - position, patternBase, pattern.count) {
-                    let offset = UnsafeRawPointer(base).distance(to: UnsafeRawPointer(found))
+                    var offset = UnsafeRawPointer(base).distance(to: UnsafeRawPointer(found))
                     while entry + 1 < starts.count, starts[entry + 1] <= offset { entry += 1 }
+                    let start = starts[entry]
+                    let rank: UInt8
+                    if offset >= idEnds[entry] {
+                        rank = 4
+                    } else if offset >= nameEnds[entry] {
+                        rank = 3
+                    } else if offset == start {
+                        rank = 0
+                    } else {
+                        // Look for a later match at the start of a word of the name.
+                        let nameEnd = nameEnds[entry]
+                        var wordStart = !isWordByte(base[offset - 1])
+                        while !wordStart, offset + 1 + pattern.count <= nameEnd,
+                              let next = memmem(base + offset + 1, nameEnd - offset - 1, patternBase, pattern.count) {
+                            offset = UnsafeRawPointer(base).distance(to: UnsafeRawPointer(next))
+                            wordStart = !isWordByte(base[offset - 1])
+                        }
+                        rank = wordStart ? 1 : 2
+                    }
                     hits.append(entry)
+                    ranks.append(rank)
                     // Skip to the next app: one hit per app is enough.
                     position = entry + 1 < starts.count ? starts[entry + 1] : haystack.count
                 }
             }
         }
-        return hits
+        return (hits, ranks)
     }
     
-    private func _calculateSortedApps() -> [Entry] {
-        let matched = _matchingIndices()
+    /// Visits every app in `_entries` order without copying the arrays.
+    @inline(__always)
+    private func _forEachApp(_ body: (ASRepository.App) -> Void) {
+        for source in sources {
+            for app in source.apps { body(app) }
+        }
+    }
+    
+    private func _entry(_ ref: Ref) -> Entry {
+        let source = sources[Int(ref.source)]
+        return (source, source.apps[Int(ref.app)])
+    }
+    
+    private func _entry(at indexPath: IndexPath) -> Entry {
+        let ref: Ref
+        switch sortOption {
+        case .default: ref = _sortedApps[indexPath.row]
+        case .name: ref = _groupedAppsByNameFirstLetter[_sortedSectionTitles[indexPath.section]]?[indexPath.row] ?? _sortedApps[indexPath.row]
+        case .date: ref = _groupedAppsByDate[_sortedSectionTitles[indexPath.section]]?[indexPath.row] ?? _sortedApps[indexPath.row]
+        }
+        return _entry(ref)
+    }
+    
+    private func _calculateSortedApps() -> [Ref] {
+        var (matched, ranks) = _matchingIndices()
+        if presenceFilter != .all {
+            // Installed / Updates / Not downloaded: from what is already known,
+            // no lookup per app.
+            let store = AppPresenceStore.shared
+            var keptRanks: [UInt8] = []
+            var kept: [Int] = []
+            for (position, index) in matched.enumerated() where store.matches(presenceFilter, _entry(_entries[index]).app) {
+                kept.append(index)
+                if !ranks.isEmpty { keptRanks.append(ranks[position]) }
+            }
+            matched = kept
+            ranks = keptRanks
+        }
         
         switch sortOption {
         case .default:
             _groupedAppsByDate = [:]
             _groupedAppsByNameFirstLetter = [:]
             _sortedSectionTitles = []
-            let entries = matched.map { _entries[$0] }
-            return sortAscending ? entries : entries.reversed()
+            let ordered = sortAscending ? matched : matched.reversed()
+            guard !ranks.isEmpty else { return ordered.map { _entries[$0] } }
+            // Best matches first (name before description), source order kept
+            // inside each group: a stable counting sort, linear in the hits.
+            let orderedRanks = sortAscending ? ranks : ranks.reversed()
+            var buckets = [[Ref]](repeating: [], count: 5)
+            for (index, rank) in zip(ordered, orderedRanks) {
+                buckets[Int(rank)].append(_entries[index])
+            }
+            return Array(buckets.joined())
         case .date:
             let dates = _appDates
             let order = matched.sorted { sortAscending ? dates[$0] < dates[$1] : dates[$0] > dates[$1] }
@@ -249,7 +385,7 @@ extension SourceAppsTableRepresentableView { class Coordinator: NSObject, UITabl
             
             // Sorted by date, so each day is one run: compute its start and title
             // once per day instead of once per app.
-            var grouped: [String: [Entry]] = [:]
+            var grouped: [String: [Ref]] = [:]
             var titles: [String] = []
             var dayStart = Date.distantFuture
             var dayEnd = Date.distantPast
@@ -272,7 +408,7 @@ extension SourceAppsTableRepresentableView { class Coordinator: NSObject, UITabl
         case .name:
             let keys = _sortKeys
             let order = matched.sorted { sortAscending ? keys[$0] < keys[$1] : keys[$0] > keys[$1] }
-            var grouped: [String: [Entry]] = [:]
+            var grouped: [String: [Ref]] = [:]
             for index in order {
                 // Folded keys are lowercase: a-z become sections A-Z, the rest "#".
                 let first = keys[index].utf8.first ?? 0
@@ -291,6 +427,7 @@ extension SourceAppsTableRepresentableView { class Coordinator: NSObject, UITabl
     
     func invalidateCache() {
         _cachedSortedApps = _calculateSortedApps()
+        _sortedAppsValid = true
         if let tableView = uiTableView {
             UIView.transition(with: tableView, duration: 0.3, options: [.transitionCrossDissolve], animations: {
                 tableView.reloadData()
@@ -317,12 +454,7 @@ extension SourceAppsTableRepresentableView { class Coordinator: NSObject, UITabl
     
     func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
         let cell = tableView.dequeueReusableCell(withIdentifier: "AppCell", for: indexPath)
-        let entry: (source: ASRepository, app: ASRepository.App)
-        switch sortOption {
-        case .default: entry = _sortedApps[indexPath.row]
-        case .name: entry = _groupedAppsByNameFirstLetter[_sortedSectionTitles[indexPath.section]]?[indexPath.row] ?? _sortedApps[indexPath.row]
-        case .date: entry = _groupedAppsByDate[_sortedSectionTitles[indexPath.section]]?[indexPath.row] ?? _sortedApps[indexPath.row]
-        }
+        let entry = _entry(at: indexPath)
 
         cell.contentConfiguration = UIHostingConfiguration {
             SourceAppsCellView(source: entry.source, app: entry.app)
@@ -334,12 +466,7 @@ extension SourceAppsTableRepresentableView { class Coordinator: NSObject, UITabl
         if #available(iOS 17, *) {
             tableView.deselectRow(at: indexPath, animated: true)
             
-            let entry: (source: ASRepository, app: ASRepository.App)
-            switch sortOption {
-            case .default: entry = _sortedApps[indexPath.row]
-            case .name: entry = _groupedAppsByNameFirstLetter[_sortedSectionTitles[indexPath.section]]?[indexPath.row] ?? _sortedApps[indexPath.row]
-            case .date: entry = _groupedAppsByDate[_sortedSectionTitles[indexPath.section]]?[indexPath.row] ?? _sortedApps[indexPath.row]
-            }
+            let entry = _entry(at: indexPath)
             
             onSelect(SourceAppsView.SourceAppRoute(source: entry.source, app: entry.app))
         }
@@ -375,12 +502,7 @@ extension SourceAppsTableRepresentableView { class Coordinator: NSObject, UITabl
     }
     
     func tableView(_ tableView: UITableView, contextMenuConfigurationForRowAt indexPath: IndexPath, point: CGPoint) -> UIContextMenuConfiguration? {
-        let entry: (source: ASRepository, app: ASRepository.App)
-        switch sortOption {
-        case .default: entry = _sortedApps[indexPath.row]
-        case .name: entry = _groupedAppsByNameFirstLetter[_sortedSectionTitles[indexPath.section]]?[indexPath.row] ?? _sortedApps[indexPath.row]
-        case .date: entry = _groupedAppsByDate[_sortedSectionTitles[indexPath.section]]?[indexPath.row] ?? _sortedApps[indexPath.row]
-        }
+        let entry = _entry(at: indexPath)
         
         return UIContextMenuConfiguration(
             identifier: nil,
@@ -407,7 +529,13 @@ extension SourceAppsTableRepresentableView { class Coordinator: NSObject, UITabl
                 }, image: UIImage(systemName: "arrow.down"))
             )
             
-            return UIMenu(children: [downloadsMenu, versionsMenu])
+            // Open / Install / Sign / Download again / Copy identifier, first.
+            let storeActions = AppPresenceStore.shared.menuItems(for: entry.app).map { item in
+                UIAction(title: item.title, image: UIImage(systemName: item.systemImage)) { _ in item.action() }
+            }
+            let storeMenu = UIMenu(options: .displayInline, children: storeActions)
+            
+            return UIMenu(children: [storeMenu, downloadsMenu, versionsMenu])
         }
     }
     

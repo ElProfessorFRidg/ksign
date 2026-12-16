@@ -57,6 +57,10 @@ struct BulkInstallProgressView: View {
                 _isWebviewPresenting = false
             }
             
+            if case .completed(.success) = newStatus {
+                AppPresenceStore.shared.recordInstall(identifier: app.identifier, version: app.version)
+            }
+            
             switch newStatus {
             case .completed, .broken(_):
                 progressTask?.cancel()
@@ -121,6 +125,7 @@ struct BulkInstallProgressView: View {
 
         Task.detached(priority: .background) {
             var hasStarted = false
+            var lastProgress = -1.0
 
             while !Task.isCancelled {
                 let rawProgress = await UIApplication.installProgress(for: bundleID) ?? 0.0
@@ -133,10 +138,12 @@ struct BulkInstallProgressView: View {
                     ? _normalizeInstallProgress(rawProgress)
                     : 0.0
 
-                Logger.misc.info("Install progress for \(bundleID): \(progress) - \(rawProgress) - \(viewModel.installProgress)")
-
-                await MainActor.run {
-                    viewModel.installProgress = progress
+                if progress != lastProgress {
+                    lastProgress = progress
+                    Logger.misc.info("Install progress for \(bundleID): \(progress) - \(rawProgress)")
+                    await MainActor.run {
+                        viewModel.installProgress = progress
+                    }
                 }
 
                 if hasStarted && rawProgress == 0 {
@@ -148,7 +155,8 @@ struct BulkInstallProgressView: View {
                     break
                 }
 
-                try? await Task.sleep(nanoseconds: 1_000_000) // 1 ms
+                // Was 1 ms: a thousand XPC calls and main-thread hops a second.
+                try? await Task.sleep(nanoseconds: 50_000_000)
             }
         }
     }

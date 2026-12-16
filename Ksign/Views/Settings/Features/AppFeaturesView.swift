@@ -11,9 +11,17 @@ import UserNotifications
 
 struct AppFeaturesView: View {
     @StateObject private var _optionsManager = OptionsManager.shared
+    @AppStorage(ExpressInstaller.enabledKey) private var _expressInstall = true
     
     var body: some View {
         NBList(.localized("App Features")) {
+            Section {
+                Toggle(isOn: $_expressInstall) {
+                    Label(.localized("Install in One Tap"), systemImage: "bolt.fill")
+                }
+            } footer: {
+                Text(.localized("Get downloads, signs with the selected certificate and default signing options, then installs."))
+            }
             Section {
                 Toggle(isOn: $_optionsManager.options.backgroundAudio) {
                     Label(.localized("Keep app running in background"), systemImage: "arrow.trianglehead.2.clockwise")
