@@ -70,7 +70,7 @@ struct SourceAppsView: View {
             {
                 SourceAppsTableRepresentableView(
                     sources: _sources,
-                    revision: viewModel.revision,
+                    revision: viewModel.revision(for: object),
                     searchText: $_searchText,
                     sortOption: $_sortOption,
                     sortAscending: $_sortAscending,
@@ -164,6 +164,11 @@ struct SourceAppsView: View {
             _load()
             _sortOption = SortOption(rawValue: _sortOptionRawValue) ?? .default
         }
+        .task {
+            // Load the opened source right away (from its saved copy, then the network)
+            // instead of waiting for every other source to finish.
+            await viewModel.ensureLoaded(object)
+        }
         .onReceive(viewModel.$revision) { _ in
             _load()
         }
@@ -201,6 +206,11 @@ struct SourceAppsView: View {
         let source: ASRepository
         let app: ASRepository.App
         let id: String = UUID().uuidString
+        
+        // Compare routes by id only: hashing the whole source (thousands of apps
+        // in big repositories) made every tap on an app slow.
+        static func == (lhs: Self, rhs: Self) -> Bool { lhs.id == rhs.id }
+        func hash(into hasher: inout Hasher) { hasher.combine(id) }
     }
 }
 

@@ -195,26 +195,34 @@ enum FR {
 	) {
 		guard let url = URL(string: urlString) else { return }
 		
-		NBFetchService().fetch<ASRepository>(from: url) { (result: Result<ASRepository, Error>) in
-			switch result {
-			case .success(let data):
-				let id = data.id ?? url.absoluteString
+		Task { @MainActor in
+			do {
+				// Download once, decode off the main thread, then hand the result to the
+				// sources list so the new source shows without a second download.
+				let data = try await _sourceFetchService.fetchData(from: url, refresh: true)
+				let repository = try await _decodeRepository(data)
+				let id = repository.id ?? url.absoluteString
 				
-				if !Storage.shared.sourceExists(id) {
-					Storage.shared.addSource(url, repository: data, id: id) { _ in
-						competion()
-					}
-				} else {
-					DispatchQueue.main.async {
-						UIAlertController.showAlertWithOk(title: "Error", message: "Repository already added.")
-					}
+				guard !Storage.shared.sourceExists(id) else {
+					UIAlertController.showAlertWithOk(title: "Error", message: "Repository already added.")
+					return
 				}
-			case .failure(let error):
-				DispatchQueue.main.async {
-					UIAlertController.showAlertWithOk(title: "Error", message: error.localizedDescription)
+				SourcesViewModel.shared.prime(repository, data: data, for: url)
+				// Core Data's view context must be used on the main thread.
+				Storage.shared.addSource(url, repository: repository, id: id) { _ in
+					competion()
 				}
+			} catch {
+				UIAlertController.showAlertWithOk(title: "Error", message: error.localizedDescription)
 			}
 		}
+	}
+	
+	private static let _sourceFetchService = NBFetchService()
+	
+	private static func _decodeRepository(_ data: Data) async throws -> ASRepository {
+		if let repository = ASRepository.fastDecode(data) { return repository }
+		return try NBFetchService.decode(ASRepository.self, from: data)
 	}
 }
 

@@ -9,8 +9,9 @@ xcrun swiftc -swift-version 6 -parse-as-library -emit-module -module-name Nimble
   -o "$CHECK_DIR/NimbleJSON.swiftmodule"
 
 # Exercise repository decoding and networking together on the macOS runner.
-xcrun swiftc -swift-version 5 -parse-as-library \
+xcrun swiftc -O -swift-version 5 -parse-as-library \
   AltSourceKit/Sources/AltSourceKit/Models/ASRepository.swift \
+  AltSourceKit/Sources/AltSourceKit/Models/ASRepository+FastDecode.swift \
   NimbleKit/Sources/NimbleJSON/NBFetchService.swift \
   scripts/SourceLoadingChecks.swift \
   -o "$CHECK_DIR/source-checks"

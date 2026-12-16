@@ -161,11 +161,22 @@ extension ASRepository {
 
         public var versionDescription: String?
 
-        public var downloadURL: URL?
+        // Kept as text and parsed on access: a source can list 10,000+ apps but only
+        // the visible rows need their URLs. Parsing them all was 20% of the decode.
+        var _downloadURL: String?
+        var _iconURL: String?
+
+        public var downloadURL: URL? {
+            get { _downloadURL.flatMap(URL.init(string:)) }
+            set { _downloadURL = newValue?.absoluteString }
+        }
 
         public var localizedDescription: String?
 
-        public var iconURL: URL?
+        public var iconURL: URL? {
+            get { _iconURL.flatMap(URL.init(string:)) }
+            set { _iconURL = newValue?.absoluteString }
+        }
 
         public var tintColor: Color?
 
@@ -285,7 +296,7 @@ extension ASRepository {
                 forKey: .versionDescription
             )
 
-            self.downloadURL = try container.decodeIfPresent(URL.self, forKey: .downloadURL)
+            self._downloadURL = try? container.decodeIfPresent(String.self, forKey: .downloadURL)
 
             self.localizedDescription =
                 try container.decodeIfPresent(
@@ -293,7 +304,7 @@ extension ASRepository {
                     forKey: .localizedDescription
                 )
 
-            self.iconURL = try? container.decode(URL.self, forKey: .iconURL)
+            self._iconURL = try? container.decodeIfPresent(String.self, forKey: .iconURL)
 
             self.tintColor =
                 try container.decodeIfPresent(Color.self, forKey: .tintColor)
@@ -513,7 +524,7 @@ extension ASRepository {
 
         /// A news banner can be followed by the screenshots of its exact release.
         /// Matching a release URL or timestamp prevents old news showing the latest app's images.
-        fileprivate func addingVersionScreenshots(from apps: [App]) -> Self {
+        func addingVersionScreenshots(from apps: [App]) -> Self {
             guard imageURLs.isEmpty, let appID, let app = apps.first(where: { $0.id == appID }) else {
                 return self
             }
@@ -587,7 +598,7 @@ extension ASRepository {
             return nil
         }
 
-        private struct ImageReference: Decodable {
+        struct ImageReference: Decodable {
             let url: URL
 
             init(from decoder: any Decoder) throws {
@@ -755,48 +766,173 @@ public struct DateParsed: Codable, Equatable, Hashable, Comparable, Sendable {
             )
         }
         
-        // timestamp (e.g., 1699999999.0)
-        if let timestamp = try? container.decode(Double.self) {
+        // Strings first: almost every source uses them, and a failed decode
+        // builds an error, which cost more than parsing the date itself.
+        guard let rawString = try? container.decode(String.self) else {
+            // timestamp (e.g., 1699999999.0)
+            let timestamp = try container.decode(Double.self)
             self.date = Date(timeIntervalSince1970: timestamp)
             self.rawDate = .number(timestamp)
             return
         }
         
-        // string formats
-        let dateString = try container.decode(String.self).trimmingCharacters(in: .whitespacesAndNewlines)
-        self.rawDate = .string(dateString)
+        guard let parsed = Self.parse(rawString) else {
+            throw DecodingError.dataCorruptedError(
+                in: container,
+                debugDescription: "Failed to decode date from: \(rawString)"
+            )
+        }
+        self.date = parsed.date
+        self.rawDate = .string(parsed.trimmed)
+    }
+    
+    init(date: Date, rawDate: RawDate) {
+        self.date = date
+        self.rawDate = rawDate
+    }
+    
+    /// Shared by `init(from:)` and the fast source parser.
+    static func parse(_ rawString: String) -> (date: Date, trimmed: String)? {
+        let dateString = Self.isTrimmed(rawString)
+            ? rawString
+            : rawString.trimmingCharacters(in: .whitespacesAndNewlines)
+        
+        // Fast path for the ISO-like dates almost every source uses. Large sources
+        // have thousands of dates and the formatters below cost far more per date.
+        if let date = Self.parseCommonDate(dateString) {
+            return (date, dateString)
+        }
         
         // ISO8601 formatters
         for formatter in Self.isoFormatters {
             if let date = formatter.date(from: dateString) {
-                self.date = date
-                return
+                return (date, dateString)
             }
         }
         
         // legacy formatters
         for formatter in Self.formatters {
             if let date = formatter.date(from: dateString) {
-                self.date = date
-                return
+                return (date, dateString)
             }
         }
         
         // numeric timestamp string
         if let timestamp = Double(dateString) {
-            self.date = Date(timeIntervalSince1970: timestamp)
-            return
+            return (Date(timeIntervalSince1970: timestamp), dateString)
         }
-        
-        throw DecodingError.dataCorruptedError(
-            in: container,
-            debugDescription: "Failed to decode date from: \(dateString)"
-        )
+        return nil
     }
     
     public func encode(to encoder: Encoder) throws {
         var container = encoder.singleValueContainer()
         try container.encode(date)
+    }
+    
+    /// Avoids `trimmingCharacters` (a CharacterSet scan) for the usual clean value.
+    private static func isTrimmed(_ string: String) -> Bool {
+        guard let first = string.utf8.first, let last = string.utf8.last else { return true }
+        return first > 32 && first < 128 && last > 32 && last < 128
+    }
+    
+    /// Parses `yyyy-MM-dd`, optionally followed by `T` or a space, `HH:mm`,
+    /// `:ss`, a fraction and `Z`, `±HH:mm` or `±HHmm`. Without a zone the date is
+    /// UTC, like the formatters. Anything else returns nil and uses the formatters.
+    static func parseCommonDate(_ string: String) -> Date? {
+        var string = string
+        return string.withUTF8 { parseCommonDate(bytes: $0) }
+    }
+    
+    private static func parseCommonDate<C: RandomAccessCollection>(bytes: C) -> Date? where C.Element == UInt8, C.Index == Int {
+        let start = bytes.startIndex
+        let count = bytes.count
+        func at(_ offset: Int) -> UInt8? { offset < count ? bytes[start + offset] : nil }
+        func number(_ offset: Int, _ length: Int) -> Int? {
+            guard offset + length <= count else { return nil }
+            var value = 0
+            for index in offset..<(offset + length) {
+                let byte = bytes[start + index]
+                guard byte >= 48, byte <= 57 else { return nil }
+                value = value * 10 + Int(byte - 48)
+            }
+            return value
+        }
+        
+        guard
+            let year = number(0, 4), at(4) == 45,
+            let month = number(5, 2), at(7) == 45,
+            let day = number(8, 2),
+            (1...12).contains(month), (1...31).contains(day)
+        else { return nil }
+        
+        var hour = 0, minute = 0, second = 0
+        var fraction = 0.0
+        var offsetSeconds = 0
+        var position = 10
+        
+        if position < count {
+            guard at(position) == 84 || at(position) == 32, // "T" or " "
+                  let h = number(position + 1, 2), at(position + 3) == 58,
+                  let m = number(position + 4, 2),
+                  h < 24, m < 60
+            else { return nil }
+            hour = h
+            minute = m
+            position += 6
+            
+            if at(position) == 58 { // ":"
+                guard let s = number(position + 1, 2), s <= 60 else { return nil }
+                second = s
+                position += 3
+                
+                if at(position) == 46 { // "."
+                    position += 1
+                    var scale = 0.1
+                    let fractionStart = position
+                    while let byte = at(position), byte >= 48, byte <= 57 {
+                        fraction += Double(byte - 48) * scale
+                        scale /= 10
+                        position += 1
+                    }
+                    guard position > fractionStart else { return nil }
+                }
+            }
+            
+            if let sign = at(position) {
+                if sign == 90 || sign == 122 { // "Z" / "z"
+                    position += 1
+                } else if sign == 43 || sign == 45 { // "+" / "-"
+                    guard let zoneHour = number(position + 1, 2) else { return nil }
+                    var zoneMinute = 0
+                    if at(position + 3) == 58 {
+                        guard let value = number(position + 4, 2) else { return nil }
+                        zoneMinute = value
+                        position += 6
+                    } else if let value = number(position + 3, 2) {
+                        zoneMinute = value
+                        position += 5
+                    } else {
+                        position += 3
+                    }
+                    guard zoneHour < 24, zoneMinute < 60 else { return nil }
+                    offsetSeconds = (zoneHour * 3600 + zoneMinute * 60) * (sign == 45 ? -1 : 1)
+                } else {
+                    return nil
+                }
+            }
+            guard position == count else { return nil }
+        }
+        
+        // Days since 1970-01-01 in the proleptic Gregorian calendar.
+        let y = month <= 2 ? year - 1 : year
+        let era = (y >= 0 ? y : y - 399) / 400
+        let yearOfEra = y - era * 400
+        let dayOfYear = (153 * (month + (month > 2 ? -3 : 9)) + 2) / 5 + day - 1
+        let dayOfEra = yearOfEra * 365 + yearOfEra / 4 - yearOfEra / 100 + dayOfYear
+        let days = era * 146_097 + dayOfEra - 719_468
+        
+        let seconds = days * 86_400 + hour * 3600 + minute * 60 + second - offsetSeconds
+        return Date(timeIntervalSince1970: Double(seconds) + fraction)
     }
     
     public static func == (lhs: Self, rhs: Self) -> Bool {
@@ -820,8 +956,10 @@ public struct OSVersion: Decodable, Hashable, CustomStringConvertible, Sendable 
 
     public init(from decoder: any Decoder) throws {
         let container = try decoder.singleValueContainer()
-        let versionString = try container.decode(String.self)
+        self.init(string: try container.decode(String.self))
+    }
 
+    init(string versionString: String) {
         let components = versionString.split(separator: ".").compactMap { UInt($0) }
 
         self.majorVersion = components[safe: 0] ?? 0
