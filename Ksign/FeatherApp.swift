@@ -41,6 +41,10 @@ struct FeatherApp: App {
 				accentColorManager.updateGlobalTintColor()
 				if logsManager.isCapturing { logsManager.startCapture() }
 			}
+			.task {
+				// Sources open instantly: start reading saved copies at launch.
+				await SourcesViewModel.shared.preload()
+			}
 		}
 	}
 	

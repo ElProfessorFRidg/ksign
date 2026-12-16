@@ -206,6 +206,11 @@ struct SourceAppsView: View {
         let source: ASRepository
         let app: ASRepository.App
         let id: String = UUID().uuidString
+        
+        // Compare routes by id only: hashing the whole source (thousands of apps
+        // in big repositories) made every tap on an app slow.
+        static func == (lhs: Self, rhs: Self) -> Bool { lhs.id == rhs.id }
+        func hash(into hasher: inout Hasher) { hasher.combine(id) }
     }
 }
 

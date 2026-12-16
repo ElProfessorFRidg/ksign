@@ -80,6 +80,40 @@ struct SourceLoadingChecks {
         precondition(news[3].allImageURLs.map(\.lastPathComponent) == ["own.png"])
         precondition(news[4].allImageURLs.isEmpty)
         precondition(repository.apps[0].currentScreenshotURLs.map(\.lastPathComponent) == ["new.png"])
+        // Fast date path must match the formatters it replaces.
+        let dateCases: [(String, TimeInterval)] = [
+            ("2026-12-16", 1_797_379_200),
+            ("2026-12-16T10:20:30Z", 1_797_379_200 + 37_230),
+            ("2026-12-16T10:20:30.250Z", 1_797_379_200 + 37_230.25),
+            ("2026-12-16T10:20:30+07:00", 1_797_379_200 + 37_230 - 25_200),
+            ("2026-12-16T10:20:30-0500", 1_797_379_200 + 37_230 + 18_000),
+            ("2026-12-16 10:20:30", 1_797_379_200 + 37_230),
+            ("2026-12-16T10:20", 1_797_379_200 + 37_200),
+            ("2024-02-29T00:00:00.123456+00:00", 1_709_164_800.123456),
+            ("1999-01-01", 915_148_800),
+        ]
+        for (raw, expected) in dateCases {
+            let json = Data("\"\(raw)\"".utf8)
+            let parsed = try JSONDecoder().decode(DateParsed.self, from: json).date.timeIntervalSince1970
+            precondition(abs(parsed - expected) < 0.001, "Date \(raw) parsed as \(parsed), expected \(expected)")
+            precondition(DateParsed.parseCommonDate(raw) != nil, "Fast path skipped \(raw)")
+        }
+        for raw in ["Tue, 01 Dec 2026 10:00:00 GMT", "2026-12-16T999:00:00+00:00", "1700000000"] {
+            precondition(DateParsed.parseCommonDate(raw) == nil, "Fast path accepted \(raw)")
+        }
+        _ = try JSONDecoder().decode(DateParsed.self, from: Data("\"Tue, 01 Dec 2026 10:00:00 GMT\"".utf8))
+
+        // A 10,000-app source (like AppTesters) must decode quickly.
+        let bigApps = (0..<10_000).map { index in
+            #"{"name":"App \#(index)","bundleIdentifier":"app.\#(index)","developerName":"Dev","version":"1.0","versionDate":"2026-12-\#(index % 28 + 1 < 10 ? "0" : "")\#(index % 28 + 1)","downloadURL":"https://example.com/\#(index).ipa","localizedDescription":"Description","iconURL":"https://example.com/\#(index).png","size":1000}"#
+        }.joined(separator: ",")
+        let bigSource = Data((#"{"name":"Big","apps":["# + bigApps + "]}").utf8)
+        let startedAt = Date()
+        let big = try JSONDecoder().decode(ASRepository.self, from: bigSource)
+        let elapsed = Date().timeIntervalSince(startedAt)
+        precondition(big.apps.count == 10_000 && big.apps.allSatisfy { $0.versionDate != nil })
+        print("Large source: 10,000 apps decoded in \(Int(elapsed * 1000)) ms.")
+
         print("Release galleries: exact build, tag/download URL, timestamp, explicit gallery and unmatched news passed.")
 
         let configuration = URLSessionConfiguration.ephemeral

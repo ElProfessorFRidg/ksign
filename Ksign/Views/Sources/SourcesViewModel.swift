@@ -98,6 +98,12 @@ final class SourcesViewModel: ObservableObject {
         await _load(needed, refresh: refresh, concurrency: min(8, max(1, batchSize)))
     }
 
+    /// Called at launch: sources are read from their saved copies and revalidated
+    /// before the user opens the Sources or App Store tab.
+    func preload() async {
+        await _load(Storage.shared.getSources().filter { sources[$0] == nil }, refresh: false, concurrency: 6)
+    }
+
     /// A source that was just downloaded to be added is shown without downloading it again.
     func prime(_ repository: ASRepository, data: Data, for url: URL) {
         _publish(repository, digest: SHA256.hash(data: data), for: url)
