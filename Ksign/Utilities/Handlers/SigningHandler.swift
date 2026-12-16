@@ -164,6 +164,11 @@ final class SigningHandler: NSObject {
 		}
 	}
 	
+	/// The signed app once `modify()` has moved it into the library.
+	var signedAppURL: URL? {
+		_fileManager.getPath(in: _fileManager.signed(_uuid), for: "app")
+	}
+	
 	private func _directory() async throws -> URL {
 		// Documents/App/Signed/\(UUID)
 		_fileManager.signed(_uuid)

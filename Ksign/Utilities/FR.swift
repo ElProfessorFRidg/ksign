@@ -59,6 +59,11 @@ enum FR {
 				try await handler.copy()
 				try await handler.modify()
                 try? await handler.clean()
+				// Package it now, in the background: when the user taps Install
+				// (or Sign & Install continues), the .ipa is ready or in progress.
+				if let appUrl = handler.signedAppURL {
+					await PackagingQueue.shared.prepare(appUrl, level: ArchiveHandler.getCompressionLevel())
+				}
 				
 				await MainActor.run {
 					completion(nil)

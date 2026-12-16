@@ -10,7 +10,9 @@ import UIKit.UIApplication
 extension UIApplication {
 	/// Opens an app with an identifier
 	/// - Parameter identifier: Application identifier
-	static public func openApp(with identifier: String) {
+	/// - Returns: false when iOS refused (app not installed, or the call is unavailable)
+	@discardableResult
+	static public func openApp(with identifier: String) -> Bool {
 		let classNameBase64 = "TFNBcHBsaWNhdGlvbldvcmtzcGFjZQ==" 			// LSApplicationWorkspace
 		let defaultSelectorBase64 = "ZGVmYXVsdFdvcmtzcGFjZQ=="     			// defaultWorkspace
 		let openSelectorBase64 = "b3BlbkFwcGxpY2F0aW9uV2l0aEJ1bmRsZUlEOg==" // openApplicationWithBundleID:
@@ -23,17 +25,22 @@ extension UIApplication {
 			let defaultSelector = String(data: defaultSelectorData, encoding: .utf8),
 			let openSelector = String(data: openSelectorData, encoding: .utf8)
 		else {
-			return
+			return false
 		}
 		
+		let selector = NSSelectorFromString(openSelector)
 		guard
 			let workspaceClass = NSClassFromString(className) as? NSObject.Type,
-			let workspace = workspaceClass.perform(NSSelectorFromString(defaultSelector))?.takeUnretainedValue()
+			let workspace = workspaceClass.perform(NSSelectorFromString(defaultSelector))?.takeUnretainedValue() as? NSObject,
+			workspace.responds(to: selector)
 		else {
-			return
+			return false
 		}
 		
-		_ = workspace.perform(NSSelectorFromString(openSelector), with: identifier)
+		// The method returns a BOOL, which `perform` would read as an object pointer.
+		typealias OpenFunction = @convention(c) (NSObject, Selector, NSString) -> Bool
+		let open = unsafeBitCast(workspace.method(for: selector), to: OpenFunction.self)
+		return open(workspace, selector, identifier as NSString)
 	}
     
     

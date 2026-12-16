@@ -65,7 +65,11 @@ extension ResetView {
 	private func _cache() -> some View {
 		Section {
 			Button("Reset Work Cache", systemImage: "xmark.rectangle.portrait") {
-				Self.resetAlert(title: "Reset Work Cache") {
+				Self.resetAlert(
+					title: "Reset Work Cache",
+					// Packaged copies kept for fast reinstalls are part of it.
+					message: ByteCountFormatter.string(fromByteCount: PackageCache.totalSize, countStyle: .file)
+				) {
 					Self.clearWorkCache()
 				}
 			}
@@ -144,6 +148,7 @@ extension ResetView {
 // MARK: - View extension: reset
 extension ResetView {
 	static func clearWorkCache() {
+		PackageCache.removeAll()
 		let fileManager = FileManager.default
 		let tmpDirectory = fileManager.temporaryDirectory
 		

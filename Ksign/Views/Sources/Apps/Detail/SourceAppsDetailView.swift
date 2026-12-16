@@ -54,7 +54,7 @@ struct SourceAppsDetailView: View {
 						
 						Spacer()
 						
-						DownloadButtonView(app: app)
+						DownloadButtonView(app: app, showsMenu: true)
 					}
 					.lineLimit(2)
 					.frame(maxWidth: .infinity, alignment: .leading)

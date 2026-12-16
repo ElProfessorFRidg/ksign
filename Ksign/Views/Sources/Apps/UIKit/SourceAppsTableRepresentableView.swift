@@ -491,7 +491,13 @@ extension SourceAppsTableRepresentableView { class Coordinator: NSObject, UITabl
                 }, image: UIImage(systemName: "arrow.down"))
             )
             
-            return UIMenu(children: [downloadsMenu, versionsMenu])
+            // Open / Install / Sign / Download again / Copy identifier, first.
+            let storeActions = AppPresenceStore.shared.menuItems(for: entry.app).map { item in
+                UIAction(title: item.title, image: UIImage(systemName: item.systemImage)) { _ in item.action() }
+            }
+            let storeMenu = UIMenu(options: .displayInline, children: storeActions)
+            
+            return UIMenu(children: [storeMenu, downloadsMenu, versionsMenu])
         }
     }
     

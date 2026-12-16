@@ -94,6 +94,14 @@ jobs:
       - name: Check source loading and release galleries
         run: bash scripts/check-source-loading.sh
 
+      - name: Check IPA packaging
+        run: bash scripts/check-packaging.sh
+
+      - name: Check store buttons
+        run: |
+          xcrun swiftc -O Ksign/Backend/Observable/StoreAction.swift scripts/StoreActionChecks.swift -o "$RUNNER_TEMP/store-checks"
+          "$RUNNER_TEMP/store-checks"
+
       - name: Build
         run: |
           make

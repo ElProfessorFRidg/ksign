@@ -547,6 +547,72 @@
         }
       }
     },
+    "Copy Identifier" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Copier l'identifiant"
+          }
+        }
+      }
+    },
+    "Couldn't open ‘%@’" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Impossible d'ouvrir « %@ »"
+          }
+        }
+      }
+    },
+    "Download" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Télécharger"
+          }
+        }
+      }
+    },
+    "Download Again" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Télécharger à nouveau"
+          }
+        }
+      }
+    },
+    "More" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Plus"
+          }
+        }
+      }
+    },
+    "Update" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mettre à jour"
+          }
+        }
+      }
+    },
     "•" : {
       "localizations" : {
         "ar" : {
@@ -5088,6 +5154,12 @@
             "value" : "Hole"
           }
         },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Obtenir"
+          }
+        },
         "vi" : {
           "stringUnit" : {
             "state" : "translated",
@@ -6428,7 +6500,7 @@
         "fr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Install"
+            "value" : "Installer"
           }
         },
         "ru" : {
@@ -8907,7 +8979,7 @@
         "fr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Démissionner"
+            "value" : "Signer à nouveau"
           }
         },
         "ru" : {
@@ -10902,7 +10974,7 @@
         "fr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Signe"
+            "value" : "Signer"
           }
         },
         "ru" : {
@@ -10938,6 +11010,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Signieren und Installieren"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Signer et installer"
           }
         },
         "vi" : {

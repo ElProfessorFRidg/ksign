@@ -27,6 +27,8 @@ struct SigningView: View {
 	@State var appIcon: UIImage?
 	
 	var signAndInstall: Bool = false
+	/// Runs after signing instead of asking the Library to install.
+	var onSigned: (() -> Void)? = nil
 	
 	// MARK: Fetch
 	@FetchRequest(
@@ -54,9 +56,10 @@ struct SigningView: View {
 	
 	var app: AppInfoPresentable
 	
-	init(app: AppInfoPresentable, signAndInstall: Bool = false) {
+	init(app: AppInfoPresentable, signAndInstall: Bool = false, onSigned: (() -> Void)? = nil) {
 		self.app = app
 		self.signAndInstall = signAndInstall
+		self.onSigned = onSigned
 		let storedCert = UserDefaults.standard.integer(forKey: "feather.selectedCert")
 		__temporaryCertificate = State(initialValue: storedCert)
 	}
@@ -326,7 +329,9 @@ extension SigningView {
 					Storage.shared.deleteApp(for: app)
 				}
                 
-				if signAndInstall {
+				if let onSigned {
+					onSigned()
+				} else if signAndInstall {
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
                         NotificationCenter.default.post(
                             name: NSNotification.Name("feather.installApp"),

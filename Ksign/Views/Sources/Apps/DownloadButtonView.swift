@@ -12,7 +12,11 @@ import NimbleViews
 
 struct DownloadButtonView: View {
 	let app: ASRepository.App
+	/// Adds a "⋯" button with every action (app page).
+	var showsMenu: Bool = false
 	@ObservedObject private var downloadManager = DownloadManager.shared
+	// Installed, signed or downloaded already: Open / Install / Sign instead of Get.
+	@ObservedObject private var presence = AppPresenceStore.shared
 
 	@State private var downloadProgress: Double = 0
 	@State private var cancellable: AnyCancellable?
@@ -39,21 +43,41 @@ struct DownloadButtonView: View {
 				}
 				.compatTransition()
 			} else {
-				Button {
-					if let url = app.currentDownloadUrl {
-						_ = downloadManager.startDownload(from: url, id: app.currentUniqueId)
+				let resolved = presence.resolve(app)
+				let title = Self.title(for: resolved.action, isUpdate: resolved.isUpdate)
+				HStack(spacing: 8) {
+					Button {
+						presence.perform(resolved.action, for: app)
+					} label: {
+						Text(title)
+							.lineLimit(1)
+							.fixedSize()
+							.font(.headline.bold())
+							.foregroundStyle(Color.accentColor)
+							.padding(.horizontal, title.count > 8 ? 16 : 24)
+							.padding(.vertical, 6)
+							.background(Color(uiColor: .quaternarySystemFill))
+							.clipShape(Capsule())
 					}
-				} label: {
-					Text(.localized("Get"))
-						.lineLimit(0)
-						.font(.headline.bold())
-						.foregroundStyle(Color.accentColor)
-						.padding(.horizontal, 24)
-						.padding(.vertical, 6)
-						.background(Color(uiColor: .quaternarySystemFill))
-						.clipShape(Capsule())
+					.buttonStyle(.borderless)
+					.animation(.easeInOut(duration: 0.2), value: title)
+
+					if showsMenu {
+						Menu {
+							ForEach(presence.menuItems(for: app)) { item in
+								Button(item.title, systemImage: item.systemImage, action: item.action)
+							}
+						} label: {
+							Image(systemName: "ellipsis")
+								.font(.headline.bold())
+								.foregroundStyle(Color.accentColor)
+								.frame(width: 32, height: 32)
+								.background(Color(uiColor: .quaternarySystemFill))
+								.clipShape(Circle())
+						}
+						.accessibilityLabel(Text(.localized("More")))
+					}
 				}
-				.buttonStyle(.borderless)
 				.compatTransition()
 			}
 		}
@@ -65,6 +89,16 @@ struct DownloadButtonView: View {
 			setupObserver()
 		}
 		.animation(.easeInOut(duration: 0.3), value: downloadManager.getDownload(by: app.currentUniqueId) != nil)
+	}
+
+	static func title(for action: StoreAction, isUpdate: Bool) -> String {
+		if isUpdate && action != .open { return .localized("Update") }
+		switch action {
+		case .open: return .localized("Open")
+		case .install: return .localized("Install")
+		case .sign: return .localized("Sign")
+		case .get: return .localized("Get")
+		}
 	}
 
 	private func setupObserver() {
