@@ -19,10 +19,10 @@ manual:
     file: "Zsign/LICENSE"
 
   - name: "LiveContainer"
-    file: "Zsign/LICENSE_LC"
+    file: "LICENSE_LC"
     
   - name: "ElleKit"
-    file: "LICENSE_EllEKIT"
+    file: "LICENSE_ELLEKIT"
 
 exclude:
   - swift-html-entities

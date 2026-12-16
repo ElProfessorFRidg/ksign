@@ -114,8 +114,10 @@ struct SigningView: View {
 			}
 			.photosPicker(isPresented: $_isImagePickerPresenting, selection: $_selectedPhoto)
 			.fullScreenCover(isPresented: $_isLogsPresenting ) {
-				LogsView(manager: LogsManager.shared)
-					.compatNavigationTransition(id: "showLogs", ns: _namespace)
+				NavigationStack {
+					LogsView(manager: LogsManager.shared)
+				}
+				.compatNavigationTransition(id: "showLogs", ns: _namespace)
 			}
 			.onChange(of: _selectedPhoto) { newValue in
 				guard let newValue else { return }

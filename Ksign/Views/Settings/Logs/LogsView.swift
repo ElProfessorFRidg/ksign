@@ -12,8 +12,9 @@ struct LogsView: View {
 
 	private var _lastId: LogEntry.ID? { manager.entries.last?.id }
 
+	// No navigation stack of its own: Settings pushes it into its stack, and
+	// the signing screen wraps it in one.
 	var body: some View {
-		NavigationStack {
 			ScrollViewReader { proxy in
 				ScrollView {
 					LazyVStack(alignment: .leading, spacing: 0) {
@@ -45,7 +46,6 @@ struct LogsView: View {
 					}
 				}
 			}
-		}
 	}
 
 	private func exportLogs() {

@@ -107,6 +107,14 @@ jobs:
           xcrun swiftc -O -parse-as-library Ksign/Utilities/Handlers/PluginIdentifiers.swift scripts/SigningChecks.swift -o "$RUNNER_TEMP/signing-checks"
           "$RUNNER_TEMP/signing-checks"
 
+      - name: Check license files
+        run: |
+          missing=0
+          for f in $(grep -E '^\s*file:' license_plist.yml | cut -d'"' -f2); do
+            [ -f "$f" ] || { echo "::error::license_plist.yml lists missing file $f"; missing=1; }
+          done
+          exit $missing
+
       - name: Build
         run: |
           make

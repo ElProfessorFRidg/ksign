@@ -141,7 +141,7 @@ struct SourceAppsView: View {
             if fromAppStore {
                 ToolbarItem(placement: .topBarLeading) {
                     NavigationLink {
-                        SourcesView()
+                        SourcesView(embedded: true)
                     } label: {
                         Text(.localized("Sources"))
                     }
