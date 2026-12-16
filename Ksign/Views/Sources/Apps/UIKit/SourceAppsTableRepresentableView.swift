@@ -110,10 +110,21 @@ extension SourceAppsTableRepresentableView { class Coordinator: NSObject, UITabl
         header.rootView = rootView
         header.view.backgroundColor = .clear
         header.view.autoresizingMask = [.flexibleWidth]
+        // The table already insets its content: safe-area insets arriving
+        // after the first layout shifted the cards once they were on screen.
+        if #available(iOS 16.4, *) {
+            header.safeAreaRegions = []
+        }
         let width = tableView.bounds.width > 0 ? tableView.bounds.width : UIScreen.main.bounds.width
-        header.view.frame = CGRect(x: 0, y: 0, width: width, height: 161)
+        // Laid out at its final size before it is shown, outside any animation.
+        UIView.performWithoutAnimation {
+            header.view.frame = CGRect(x: 0, y: 0, width: width, height: 161)
+            header.view.layoutIfNeeded()
+            if tableView.tableHeaderView !== header.view {
+                tableView.tableHeaderView = header.view
+            }
+        }
         newsHeader = header
-        tableView.tableHeaderView = header.view
     }
 
     

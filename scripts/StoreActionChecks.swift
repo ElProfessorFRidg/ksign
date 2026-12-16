@@ -60,6 +60,23 @@ enum StoreActionChecks {
 		let found = UpdateFinder.updates(installed: installed, offers: offers, id: { $0.id }, version: { $0.version })
 		let summary = found.map { "\($0.id!)@\($0.version!)/\($0.source)" }.sorted()
 		if summary != ["com.a@1.10/s3"] { print("FAIL updates: \(summary)"); exit(1) }
-		print("StoreAction checks passed (\(cases.count) actions, 13 version pairs, updates)")
+
+		// Screenshot cells: size known before the image loads.
+		func near(_ a: CGFloat?, _ b: CGFloat) -> Bool { a.map { abs($0 - b) < 0.0001 } ?? false }
+		let store = URL(string: "https://is1-ssl.mzstatic.com/image/thumb/Purple/v4/ab/cd/Screen.png/392x696bb.jpg")!
+		let storeLandscape = URL(string: "https://is2-ssl.mzstatic.com/image/thumb/x/2048x1536bb.png")!
+		if !near(ScreenshotGeometry.ratio(fromStoreURL: store), 392.0 / 696.0)
+			|| !near(ScreenshotGeometry.ratio(fromStoreURL: storeLandscape), 2048.0 / 1536.0)
+			|| ScreenshotGeometry.ratio(fromStoreURL: URL(string: "https://example.com/392x696bb.jpg")!) != nil
+			|| ScreenshotGeometry.ratio(fromStoreURL: URL(string: "https://is1-ssl.mzstatic.com/a/b/0x696bb.jpg")!) != nil
+			|| ScreenshotGeometry.ratio(fromStoreURL: URL(string: "https://is1-ssl.mzstatic.com/a/b/screen.jpg")!) != nil
+		{ print("FAIL screenshot ratio from URL"); exit(1) }
+		let phone = ScreenshotGeometry.cellSize(ratio: ScreenshotGeometry.phoneRatio, maxWidth: 361)
+		let wide = ScreenshotGeometry.cellSize(ratio: 2048.0 / 1536.0, maxWidth: 361)
+		let broken = ScreenshotGeometry.cellSize(ratio: .nan, maxWidth: 361)
+		if phone != CGSize(width: 185, height: 400) || wide != CGSize(width: 361, height: 400) || broken != phone {
+			print("FAIL screenshot cells: \(phone) \(wide) \(broken)"); exit(1)
+		}
+		print("StoreAction checks passed (\(cases.count) actions, 13 version pairs, updates, screenshot cells)")
 	}
 }

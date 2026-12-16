@@ -32,14 +32,15 @@ actor ITunesService {
 				URLQueryItem(name: "country", value: country)
 			]
 			
-			var found: ITunesApp?
-			if
+			// Only a real answer is cached: a failed or cancelled request (the
+			// page closed meanwhile) used to mark the app "not on the App Store"
+			// for the rest of the session.
+			guard
 				let url = components.url,
 				let (data, _) = try? await URLSession.shared.data(from: url),
 				let response = try? JSONDecoder().decode(ITunesLookupResponse.self, from: data)
-			{
-				found = response.results.first
-			}
+			else { continue }
+			let found = response.results.first
 			_appCache[key] = .some(found)
 			if let found { return (found, country) }
 		}
@@ -74,7 +75,9 @@ final class ITunesLoader: ObservableObject {
 		defer { isLoading = false }
 		
 		guard let (found, country) = await ITunesService.shared.lookup(bundleId: bundleId) else { return }
+		// Published together: the page lays out once, not once per answer.
+		let foundReviews = await ITunesService.shared.reviews(trackId: found.trackId, country: country)
+		reviews = foundReviews
 		app = found
-		reviews = await ITunesService.shared.reviews(trackId: found.trackId, country: country)
 	}
 }
