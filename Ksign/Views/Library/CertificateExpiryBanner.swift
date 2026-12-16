@@ -45,10 +45,11 @@ enum CertificateExpiry {
 		let name = certificate?.nickname ?? .localized("Certificate")
 		let expiration = certificate?.expiration
 
-		let center = UNUserNotificationCenter.current()
-		center.getNotificationSettings { settings in
+		UNUserNotificationCenter.current().getNotificationSettings { settings in
 			guard settings.authorizationStatus == .authorized || settings.authorizationStatus == .provisional else { return }
-			center.getPendingNotificationRequests { pending in
+			UNUserNotificationCenter.current().getPendingNotificationRequests { pending in
+				// Not captured: the center is not Sendable.
+				let center = UNUserNotificationCenter.current()
 				let old = pending.map(\.identifier).filter { $0.hasPrefix("ksign.certificate.") }
 				center.removePendingNotificationRequests(withIdentifiers: old)
 				guard let expiration else { return }
