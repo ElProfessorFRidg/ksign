@@ -14,16 +14,11 @@ import Nuke
 
 // MARK: - SourceAppsDetailView
 struct SourceAppsDetailView: View {
-	@ObservedObject var downloadManager = DownloadManager.shared
-	@State private var _downloadProgress: Double = 0
-	@State var cancellable: AnyCancellable? // Combine
+	// The download button observes downloads itself: observing them here
+	// rebuilt the whole page on every progress change of any download.
 	@State private var _isScreenshotPreviewPresented: Bool = false
 	@State private var _selectedScreenshotIndex: Int = 0
 	@StateObject private var _itunes = ITunesLoader()
-	
-	var currentDownload: Download? {
-		downloadManager.getDownload(by: app.currentUniqueId)
-	}
 	
 	var source: ASRepository
 	var app: ASRepository.App
@@ -332,17 +327,20 @@ extension SourceAppsDetailView {
 	
 	@ViewBuilder
 	private func _screenshots(screenshotURLs: [URL]) -> some View {
+		let maxWidth = UIScreen.main.bounds.width - 32
 		ScrollView(.horizontal, showsIndicators: false) {
-			HStack(spacing: 12) {
+			// Lazy: only the screenshots on screen are downloaded and decoded,
+			// and each one at the size it is shown at.
+			LazyHStack(spacing: 12) {
 				ForEach(screenshotURLs.indices, id: \.self) { index in
 					let url = screenshotURLs[index]
-					LazyImage(url: url) { state in
+					LazyImage(request: .thumbnail(url, fitting: CGSize(width: maxWidth, height: 400))) { state in
 						if let image = state.image {
 							image
 								.resizable()
 								.aspectRatio(contentMode: .fit)
 								.frame(
-									maxWidth: UIScreen.main.bounds.width - 32,
+									maxWidth: maxWidth,
 									maxHeight: 400
 								)
 								.clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
@@ -354,6 +352,11 @@ extension SourceAppsDetailView {
 									_selectedScreenshotIndex = index
 									_isScreenshotPreviewPresented = true
 								}
+						} else {
+							// Phone-screenshot shaped, so the lazy stack only loads what fits on screen.
+							RoundedRectangle(cornerRadius: 16, style: .continuous)
+								.fill(Color(.quaternarySystemFill))
+								.frame(width: 185, height: 400)
 						}
 					}
 				}

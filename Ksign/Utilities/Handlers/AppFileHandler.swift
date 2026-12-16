@@ -65,7 +65,7 @@ final class AppFileHandler: NSObject, @unchecked Sendable {
 		let library = UserDefaults.standard.string(forKey: "Feather.extractionLibrary") ?? "Zip"
 		
 		try await withCheckedThrowingContinuation { continuation in
-			DispatchQueue.global(qos: .utility).async {
+			DispatchQueue.global(qos: .userInitiated).async {
 				do {
 					if library == "ZIPFoundation" {
 						try self._ZIPFoundation(download: download)
@@ -83,13 +83,14 @@ final class AppFileHandler: NSObject, @unchecked Sendable {
 	}
 	
 	private func _Zip(download: Download?) throws {
+		let gate = ProgressGate()
 		try Zip.unzipFile(
 			_ipa,
 			destination: _uniqueWorkDir,
 			overwrite: true,
 			password: nil,
 			progress: { progress in
-				if let download = download {
+				if let download = download, gate.shouldReport(progress) {
 					DispatchQueue.main.async {
 						download.unpackageProgress = progress
                         if #available(iOS 26.0, *) {
@@ -105,10 +106,11 @@ final class AppFileHandler: NSObject, @unchecked Sendable {
 		let archive = try Archive(url: _ipa, accessMode: .read)
 		let entries = Array(archive)
 		let totalEntries = max(entries.count, 1)
+		let gate = ProgressGate()
 		
 		for (index, entry) in entries.enumerated() {
 			let progress = Double(index) / Double(totalEntries)
-			if let download = download {
+			if let download = download, gate.shouldReport(progress) {
 				DispatchQueue.main.async {
 					download.unpackageProgress = progress
                     if #available(iOS 26.0, *) {
@@ -194,5 +196,18 @@ enum ImportedFileHandlerError: Error, CustomStringConvertible {
 		case .zipLibraryNotAvailable:
 			return "Zip library is not available on this platform."
 		}
+	}
+}
+
+/// Lets a progress callback through at most once per percent: an IPA has
+/// thousands of entries and each one queued a block on the main thread.
+/// Called from the single thread doing the work.
+final class ProgressGate: @unchecked Sendable {
+	private var _last = -1.0
+	
+	func shouldReport(_ progress: Double) -> Bool {
+		guard progress >= 1 || progress - _last >= 0.01 else { return false }
+		_last = progress
+		return true
 	}
 }

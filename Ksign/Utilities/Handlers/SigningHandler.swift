@@ -88,18 +88,14 @@ final class SigningHandler: NSObject {
         try await _removeCodeSignature(for: movedAppPath)
 		try await _removeProvisioning(for: movedAppPath)
 		
-        try await _inject(for: movedAppPath, with: _options.injectionFiles, with: _options)
+        // Once: injecting again re-extracted every .deb and rewrote every
+        // executable for nothing (zsign skips a library already loaded).
+        if _options.experiment_replaceSubstrateWithEllekit || !_options.injectionFiles.isEmpty {
+            try await _inject(for: movedAppPath, with: _options.injectionFiles, with: _options)
+        }
         
         if _options.experiment_supportLiquidGlass {
             try await _locateMachosAndChangeToSDK26(for: movedAppPath)
-        }
-        
-        if _options.experiment_replaceSubstrateWithEllekit {
-            try await _inject(for: movedAppPath, with: _options.injectionFiles, with: _options)
-        } else {
-            if !_options.injectionFiles.isEmpty {
-                try await _inject(for: movedAppPath, with: _options.injectionFiles, with: _options)
-            }
         }
         
         if #available(iOS 19, *) {

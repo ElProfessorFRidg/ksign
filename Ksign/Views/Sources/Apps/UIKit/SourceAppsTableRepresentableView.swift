@@ -130,6 +130,9 @@ extension SourceAppsTableRepresentableView { class Coordinator: NSObject, UITabl
     private var _dates: [Date]?
     private var _searchBlob: [UInt8] = []
     private var _searchStarts: [Int] = []
+    /// End of the name, then of the developer and bundle ID, for each app in the blob.
+    private var _searchNameEnds: [Int] = []
+    private var _searchIDEnds: [Int] = []
     private var _searchIndexValid = false
     
     private var _sortedApps: [Ref] {
@@ -174,6 +177,8 @@ extension SourceAppsTableRepresentableView { class Coordinator: NSObject, UITabl
         _dates = nil
         _searchBlob = []
         _searchStarts = []
+        _searchNameEnds = []
+        _searchIDEnds = []
         _searchIndexValid = false
     }
     
@@ -207,44 +212,90 @@ extension SourceAppsTableRepresentableView { class Coordinator: NSObject, UITabl
     private func _buildSearchIndex() {
         var blob: [UInt8] = []
         var starts: [Int] = []
+        var nameEnds: [Int] = []
+        var idEnds: [Int] = []
         starts.reserveCapacity(_entries.count)
+        nameEnds.reserveCapacity(_entries.count)
+        idEnds.reserveCapacity(_entries.count)
+        func append(_ field: String?) {
+            guard let field, !field.isEmpty else { return }
+            blob.append(contentsOf: Self._fold(field).utf8)
+            blob.append(0)
+        }
+        // Name first, then developer and bundle ID, then the texts: the first
+        // match of an app tells how relevant it is.
         _forEachApp { app in
             starts.append(blob.count)
-            for field in [app.name, app.description, app.subtitle, app.localizedDescription] {
-                guard let field, !field.isEmpty else { continue }
-                blob.append(contentsOf: Self._fold(field).utf8)
-                blob.append(0)
-            }
+            append(app.name)
+            nameEnds.append(blob.count)
+            append(app.developer)
+            append(app.id)
+            idEnds.append(blob.count)
+            append(app.subtitle)
+            append(app.description)
+            append(app.localizedDescription)
             blob.append(0)
         }
         _searchBlob = blob
         _searchStarts = starts
+        _searchNameEnds = nameEnds
+        _searchIDEnds = idEnds
         _searchIndexValid = true
     }
     
-    private func _matchingIndices() -> [Int] {
-        let needle = Array(Self._fold(searchText).utf8)
-        guard !needle.isEmpty else { return Array(_entries.indices) }
+    /// Matching apps in `_entries` order, with how well each matched:
+    /// 0 name starts with the text, 1 a word of the name does, 2 the name
+    /// contains it, 3 developer or bundle ID, 4 subtitle or description.
+    private func _matchingIndices() -> (indices: [Int], ranks: [UInt8]) {
+        let needle = Array(Self._fold(searchText.trimmingCharacters(in: .whitespacesAndNewlines)).utf8)
+        guard !needle.isEmpty else { return (Array(_entries.indices), []) }
         if !_searchIndexValid { _buildSearchIndex() }
         
         let starts = _searchStarts
+        let nameEnds = _searchNameEnds
+        let idEnds = _searchIDEnds
         var hits: [Int] = []
+        var ranks: [UInt8] = []
         _searchBlob.withUnsafeBufferPointer { haystack in
             needle.withUnsafeBufferPointer { pattern in
                 guard let base = haystack.baseAddress, let patternBase = pattern.baseAddress else { return }
+                @inline(__always) func isWordByte(_ byte: UInt8) -> Bool {
+                    // Letters, digits and any non-ASCII byte (part of a letter).
+                    byte >= 0x80 || (byte >= 0x30 && byte <= 0x39) || (byte >= 0x61 && byte <= 0x7A)
+                }
                 var position = 0
                 var entry = 0
                 while position < haystack.count,
                       let found = memmem(base + position, haystack.count - position, patternBase, pattern.count) {
-                    let offset = UnsafeRawPointer(base).distance(to: UnsafeRawPointer(found))
+                    var offset = UnsafeRawPointer(base).distance(to: UnsafeRawPointer(found))
                     while entry + 1 < starts.count, starts[entry + 1] <= offset { entry += 1 }
+                    let start = starts[entry]
+                    let rank: UInt8
+                    if offset >= idEnds[entry] {
+                        rank = 4
+                    } else if offset >= nameEnds[entry] {
+                        rank = 3
+                    } else if offset == start {
+                        rank = 0
+                    } else {
+                        // Look for a later match at the start of a word of the name.
+                        let nameEnd = nameEnds[entry]
+                        var wordStart = !isWordByte(base[offset - 1])
+                        while !wordStart, offset + 1 + pattern.count <= nameEnd,
+                              let next = memmem(base + offset + 1, nameEnd - offset - 1, patternBase, pattern.count) {
+                            offset = UnsafeRawPointer(base).distance(to: UnsafeRawPointer(next))
+                            wordStart = !isWordByte(base[offset - 1])
+                        }
+                        rank = wordStart ? 1 : 2
+                    }
                     hits.append(entry)
+                    ranks.append(rank)
                     // Skip to the next app: one hit per app is enough.
                     position = entry + 1 < starts.count ? starts[entry + 1] : haystack.count
                 }
             }
         }
-        return hits
+        return (hits, ranks)
     }
     
     /// Visits every app in `_entries` order without copying the arrays.
@@ -271,15 +322,23 @@ extension SourceAppsTableRepresentableView { class Coordinator: NSObject, UITabl
     }
     
     private func _calculateSortedApps() -> [Ref] {
-        let matched = _matchingIndices()
+        let (matched, ranks) = _matchingIndices()
         
         switch sortOption {
         case .default:
             _groupedAppsByDate = [:]
             _groupedAppsByNameFirstLetter = [:]
             _sortedSectionTitles = []
-            let entries = matched.map { _entries[$0] }
-            return sortAscending ? entries : entries.reversed()
+            let ordered = sortAscending ? matched : matched.reversed()
+            guard !ranks.isEmpty else { return ordered.map { _entries[$0] } }
+            // Best matches first (name before description), source order kept
+            // inside each group: a stable counting sort, linear in the hits.
+            let orderedRanks = sortAscending ? ranks : ranks.reversed()
+            var buckets = [[Ref]](repeating: [], count: 5)
+            for (index, rank) in zip(ordered, orderedRanks) {
+                buckets[Int(rank)].append(_entries[index])
+            }
+            return Array(buckets.joined())
         case .date:
             let dates = _appDates
             let order = matched.sorted { sortAscending ? dates[$0] < dates[$1] : dates[$0] > dates[$1] }

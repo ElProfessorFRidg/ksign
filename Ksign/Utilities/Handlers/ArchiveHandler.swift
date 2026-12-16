@@ -45,12 +45,15 @@ final class ArchiveHandler: NSObject {
 	}
 	
 	func archive() async throws -> URL {
-		return try await Task.detached(priority: .background) { [self] in
+		// .background is throttled for CPU and disk by iOS, while the user
+		// watches the progress bar.
+		return try await Task.detached(priority: .userInitiated) { [self] in
 			guard let payloadUrl = await self._payloadUrl else {
 				throw SigningFileHandlerError.appNotFound
 			}
 			
 			let zipUrl = self._uniqueWorkDir.appendingPathComponent("Archive.zip")
+			let gate = ProgressGate()
 			let ipaUrl = self._uniqueWorkDir.appendingPathComponent("Archive.ipa")
 			
 			try await Zip.zipFiles(
@@ -59,7 +62,8 @@ final class ArchiveHandler: NSObject {
 				password: nil,
 				compression: ZipCompression.allCases[ArchiveHandler.getCompressionLevel()],
 				progress: { progress in
-					
+					// One UI update per percent, not one main-thread task per chunk.
+					guard gate.shouldReport(progress) else { return }
 					Task { @MainActor in
 						self.viewModel.packageProgress = progress
 					}
