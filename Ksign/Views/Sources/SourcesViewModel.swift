@@ -98,6 +98,12 @@ final class SourcesViewModel: ObservableObject {
         await _load(needed, refresh: refresh, concurrency: min(8, max(1, batchSize)))
     }
 
+    /// A source that was just downloaded to be added is shown without downloading it again.
+    func prime(_ repository: ASRepository, data: Data, for url: URL) {
+        _publish(repository, digest: SHA256.hash(data: data), for: url)
+        Task.detached(priority: .utility) { SourceDiskCache.write(data, for: url) }
+    }
+
     /// Opening a source loads it right away instead of waiting behind every other source.
     func ensureLoaded(_ objects: [AltSource]) async {
         await _load(objects.filter { sources[$0] == nil }, refresh: false, concurrency: 8)
