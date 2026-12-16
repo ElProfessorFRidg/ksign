@@ -100,3 +100,30 @@ enum AppVersion {
 		return parts
 	}
 }
+
+/// Installed apps that a source offers in a newer version.
+enum UpdateFinder {
+	/// The newest offer for each installed bundle ID, kept only when newer than
+	/// what is installed. Apps whose installed version is unknown are skipped.
+	static func updates<Offer>(
+		installed: [String: String],
+		offers: [Offer],
+		id: (Offer) -> String?,
+		version: (Offer) -> String?
+	) -> [Offer] {
+		var best: [String: (offer: Offer, version: String)] = [:]
+		for offer in offers {
+			guard
+				let bundleID = id(offer),
+				let installedVersion = installed[bundleID], !installedVersion.isEmpty,
+				let offered = version(offer), !offered.isEmpty,
+				AppVersion.compare(offered, installedVersion) == .orderedDescending
+			else { continue }
+			if let current = best[bundleID], AppVersion.compare(offered, current.version) != .orderedDescending {
+				continue
+			}
+			best[bundleID] = (offer, offered)
+		}
+		return best.values.map(\.offer)
+	}
+}

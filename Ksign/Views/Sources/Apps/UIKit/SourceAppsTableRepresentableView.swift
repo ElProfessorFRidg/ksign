@@ -15,6 +15,9 @@ struct SourceAppsTableRepresentableView: UIViewRepresentable {
     @Binding var searchText: String
     @Binding var sortOption: SourceAppsView.SortOption
     @Binding var sortAscending: Bool
+    var presenceFilter: AppPresenceStore.Filter = .all
+    /// Changes when what is installed changes, while a filter is on.
+    var presenceRevision: Int = 0
     var onSelect: (SourceAppsView.SourceAppRoute) -> Void
     var onSelectNews: (ASRepository.News) -> Void = { _ in }
     
@@ -49,6 +52,10 @@ struct SourceAppsTableRepresentableView: UIViewRepresentable {
         let searchChanged = context.coordinator.searchText != searchText
         let sortOptionChanged = context.coordinator.sortOption != sortOption
         let sortDirectionChanged = context.coordinator.sortAscending != sortAscending
+        let filterChanged = context.coordinator.presenceFilter != presenceFilter
+            || context.coordinator.presenceRevision != presenceRevision
+        context.coordinator.presenceFilter = presenceFilter
+        context.coordinator.presenceRevision = presenceRevision
         
         context.coordinator.revision = revision
         context.coordinator.sources = sources
@@ -64,7 +71,7 @@ struct SourceAppsTableRepresentableView: UIViewRepresentable {
             context.coordinator.reloadEntries()
         }
         
-        if sourcesChanged || searchChanged || sortOptionChanged || sortDirectionChanged {
+        if sourcesChanged || searchChanged || sortOptionChanged || sortDirectionChanged || filterChanged {
             context.coordinator.invalidateCache()
         }
     }
@@ -87,6 +94,8 @@ extension SourceAppsTableRepresentableView { class Coordinator: NSObject, UITabl
     var searchText: String
     var sortOption: SourceAppsView.SortOption
     var sortAscending: Bool
+    var presenceFilter: AppPresenceStore.Filter = .all
+    var presenceRevision = 0
     let onSelect: (SourceAppsView.SourceAppRoute) -> Void
     private var newsHeader: UIHostingController<SourceNewsView>?
 
@@ -135,11 +144,15 @@ extension SourceAppsTableRepresentableView { class Coordinator: NSObject, UITabl
     private var _searchIDEnds: [Int] = []
     private var _searchIndexValid = false
     
+    /// Also true for an empty result (a filter with no match), so it is not
+    /// recomputed on every table callback.
+    private var _sortedAppsValid = false
     private var _sortedApps: [Ref] {
-        if !_cachedSortedApps.isEmpty {
+        if _sortedAppsValid {
             return _cachedSortedApps
         }
         _cachedSortedApps = _calculateSortedApps()
+        _sortedAppsValid = true
         return _cachedSortedApps
     }
     
@@ -322,7 +335,20 @@ extension SourceAppsTableRepresentableView { class Coordinator: NSObject, UITabl
     }
     
     private func _calculateSortedApps() -> [Ref] {
-        let (matched, ranks) = _matchingIndices()
+        var (matched, ranks) = _matchingIndices()
+        if presenceFilter != .all {
+            // Installed / Updates / Not downloaded: from what is already known,
+            // no lookup per app.
+            let store = AppPresenceStore.shared
+            var keptRanks: [UInt8] = []
+            var kept: [Int] = []
+            for (position, index) in matched.enumerated() where store.matches(presenceFilter, _entry(_entries[index]).app) {
+                kept.append(index)
+                if !ranks.isEmpty { keptRanks.append(ranks[position]) }
+            }
+            matched = kept
+            ranks = keptRanks
+        }
         
         switch sortOption {
         case .default:
@@ -390,6 +416,7 @@ extension SourceAppsTableRepresentableView { class Coordinator: NSObject, UITabl
     
     func invalidateCache() {
         _cachedSortedApps = _calculateSortedApps()
+        _sortedAppsValid = true
         if let tableView = uiTableView {
             UIView.transition(with: tableView, duration: 0.3, options: [.transitionCrossDissolve], animations: {
                 tableView.reloadData()

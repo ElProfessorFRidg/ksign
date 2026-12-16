@@ -27,6 +27,10 @@ struct SourceAppsCellView: View {
                     subtitle: Self.appDescription(app: app),
                     iconUrl: app.iconURL
                 )
+                .overlay(alignment: .topLeading) {
+                    PresenceBadgeView(app: app)
+                        .offset(x: 44, y: -5)
+                }
                 .overlay(alignment: .bottomLeading) {
                     if let iconURL = source.currentIconURL {
                         LazyImage(request: .thumbnail(iconURL, size: 20)) { state in

@@ -22,6 +22,7 @@ struct InstallPreviewView: View {
 	@AppStorage("Feather.serverMethod") private var _serverMethod: Int = 1
 	@State private var _isWebviewPresenting = false
     @State private var progressTask: Task<Void, Never>?
+	@State private var _isInstalled = false
 	
 	var app: AppInfoPresentable
 	@StateObject var viewModel: InstallerStatusViewModel
@@ -43,6 +44,24 @@ struct InstallPreviewView: View {
 			InstallProgressView(app: app, viewModel: viewModel)
 			_status()
 		}
+		.overlay(alignment: .bottomTrailing) {
+			if _isInstalled, let id = app.identifier {
+				Button {
+					dismiss()
+					AppPresenceStore.shared.open(id) {}
+				} label: {
+					Text(.localized("Open"))
+						.font(.headline.bold())
+						.padding(.horizontal, 20)
+						.padding(.vertical, 7)
+						.background(Color(uiColor: .quaternarySystemFill))
+						.clipShape(Capsule())
+				}
+				.padding()
+				.transition(.scale.combined(with: .opacity))
+			}
+		}
+		.animation(.snappy, value: _isInstalled)
 		.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
 		.sheet(isPresented: $_isWebviewPresenting) {
 			SafariRepresentableView(url: installer.pageEndpoint).ignoresSafeArea()
@@ -69,8 +88,17 @@ struct InstallPreviewView: View {
 				_isWebviewPresenting = false
 			}
             
-            if case .completed(.success) = newStatus, !isSharing {
+            if case .completed(.success) = newStatus, !isSharing, !_isInstalled {
                 AppPresenceStore.shared.recordInstall(identifier: app.identifier, version: app.version)
+                UINotificationFeedbackGenerator().notificationOccurred(.success)
+                _isInstalled = true
+                // Update All: move on to the next app.
+                if StorePresenter.shared.hasQueuedInstalls {
+                    Task { @MainActor in
+                        try? await Task.sleep(nanoseconds: 1_200_000_000)
+                        dismiss()
+                    }
+                }
             }
             
             switch newStatus {

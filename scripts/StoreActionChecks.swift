@@ -47,6 +47,19 @@ enum StoreActionChecks {
 		  ("1.2", StorePresence(importedVersion: ""), "get"),
 		]
 		for (src, p, want) in cases { let got = act(src, p); if got != want { print("FAIL \(String(describing: src)) \(p) got \(got) want \(want)"); exit(1) } }
-		print("StoreAction checks passed (\(cases.count) actions, 13 version pairs)")
+		// Updates: newest offer per installed app, only when newer.
+		typealias Offer = (id: String?, version: String?, source: String)
+		let offers: [Offer] = [
+			("com.a", "1.2", "s1"), ("com.a", "1.3", "s2"), ("com.a", "1.10", "s3"),
+			("com.b", "2.0", "s1"),
+			("com.c", "3.0", "s1"),
+			("com.d", "1.0", "s1"),
+			(nil, "9", "s1"), ("com.e", nil, "s1"),
+		]
+		let installed = ["com.a": "1.2", "com.b": "2.0.0", "com.c": "", "com.e": "1.0", "com.f": "1.0"]
+		let found = UpdateFinder.updates(installed: installed, offers: offers, id: { $0.id }, version: { $0.version })
+		let summary = found.map { "\($0.id!)@\($0.version!)/\($0.source)" }.sorted()
+		if summary != ["com.a@1.10/s3"] { print("FAIL updates: \(summary)"); exit(1) }
+		print("StoreAction checks passed (\(cases.count) actions, 13 version pairs, updates)")
 	}
 }

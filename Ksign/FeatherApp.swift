@@ -105,6 +105,24 @@ class AppDelegate: NSObject, UIApplicationDelegate {
         return true
     }
     
+    /// Quick actions from the Home Screen icon (long press on Ksign).
+    func application(
+        _ application: UIApplication,
+        configurationForConnecting connectingSceneSession: UISceneSession,
+        options: UIScene.ConnectionOptions
+    ) -> UISceneConfiguration {
+        if let shortcutItem = options.shortcutItem {
+            // Launched from a quick action: act once the interface is up.
+            Task { @MainActor in
+                try? await Task.sleep(nanoseconds: 700_000_000)
+                QuickActions.handle(shortcutItem)
+            }
+        }
+        let configuration = UISceneConfiguration(name: nil, sessionRole: connectingSceneSession.role)
+        configuration.delegateClass = QuickActionSceneDelegate.self
+        return configuration
+    }
+    
     private func _initializeBuiltInSources() { 
         Storage.shared.addBuiltInSources()
     }

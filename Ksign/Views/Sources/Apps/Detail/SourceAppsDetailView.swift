@@ -51,6 +51,7 @@ struct SourceAppsDetailView: View {
 						Text(app.currentDescription ?? .localized("An awesome application"))
 							.font(.subheadline)
 							.foregroundColor(.secondary)
+						InstalledVersionLabel(app: app)
 						
 						Spacer()
 						

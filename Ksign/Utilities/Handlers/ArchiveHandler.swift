@@ -49,10 +49,28 @@ final class ArchiveHandler: NSObject {
 			priority: .userInitiated
 		)
 		let viewModel = self.viewModel
+		let name = _app.name ?? appUrl.deletingPathExtension().lastPathComponent
 		let watcher = Task { @MainActor in
+			let start = Date()
+			let taskID = "package_\(appUrl.path.md5)"
+			var showsSystemProgress = false
 			while !Task.isCancelled {
-				viewModel.packageProgress = job.progress
+				let progress = job.progress
+				viewModel.packageProgress = progress
+				// Big apps take a while: iOS 26 shows it as a Live Activity.
+				if #available(iOS 26.0, *) {
+					if !showsSystemProgress, progress < 0.5, Date().timeIntervalSince(start) > 1 {
+						showsSystemProgress = true
+						BackgroundTaskManager.shared.startTask(for: taskID, title: name, subtitle: .localized("Preparing"))
+					}
+					if showsSystemProgress {
+						BackgroundTaskManager.shared.updateProgress(for: taskID, progress: progress)
+					}
+				}
 				try? await Task.sleep(nanoseconds: 100_000_000)
+			}
+			if #available(iOS 26.0, *), showsSystemProgress {
+				BackgroundTaskManager.shared.stopTask(for: taskID, success: job.progress >= 1)
 			}
 		}
 		defer { watcher.cancel() }

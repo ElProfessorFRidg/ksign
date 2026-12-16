@@ -61,9 +61,35 @@ enum PackageCache {
 		}
 	}
 
+	/// Size of the kept copies in one app folder (Signed/<uuid> or Unsigned/<uuid>).
+	static func size(in folder: URL) -> Int64 {
+		((try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? [])
+			.filter { $0.hasPrefix(prefix) }
+			.reduce(0) { total, name in
+				let file = folder.appendingPathComponent(name)
+				return total + Int64((try? file.resourceValues(forKeys: [.totalFileAllocatedSizeKey]).totalFileAllocatedSize) ?? 0)
+			}
+	}
+
 	static func removeAll() {
 		for file in _files {
 			try? FileManager.default.removeItem(at: file)
 		}
+	}
+}
+
+extension FileManager {
+	/// Space a file or folder takes on disk (allocated, so clones and sparse
+	/// files count as the system counts them).
+	func allocatedSize(of url: URL) -> Int64 {
+		let keys: Set<URLResourceKey> = [.totalFileAllocatedSizeKey, .isDirectoryKey]
+		guard let values = try? url.resourceValues(forKeys: keys) else { return 0 }
+		guard values.isDirectory == true else { return Int64(values.totalFileAllocatedSize ?? 0) }
+		guard let enumerator = enumerator(at: url, includingPropertiesForKeys: Array(keys)) else { return 0 }
+		var total: Int64 = 0
+		for case let file as URL in enumerator {
+			total += Int64((try? file.resourceValues(forKeys: keys))?.totalFileAllocatedSize ?? 0)
+		}
+		return total
 	}
 }

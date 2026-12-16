@@ -88,6 +88,9 @@ struct SettingsView: View {
 				_directories()
                 
                 Section {
+                    NavigationLink(destination: StorageView()) {
+                        Label(.localized("Storage"), systemImage: "internaldrive")
+                    }
                     NavigationLink(destination: ResetView()) {
                         Label(.localized("Reset"), systemImage: "trash")
                     }

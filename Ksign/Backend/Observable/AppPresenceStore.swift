@@ -18,6 +18,8 @@ final class AppPresenceStore: ObservableObject {
 
 	/// Bumped when anything a store button depends on changes.
 	@Published private(set) var revision = 0
+	/// Installed apps that a source offers in a newer version, by name.
+	@Published private(set) var updates: [StoreUpdate] = []
 
 	// Library copies by bundle identifier, rebuilt after Core Data changes.
 	private var _index: (signed: [String: Signed], imported: [String: Imported])?
@@ -31,6 +33,12 @@ final class AppPresenceStore: ObservableObject {
 	/// hides other apps. Its "no" is only trusted once it has said "yes" for
 	/// an app that is not ours.
 	private var _launchServicesSeesApps = false
+	/// Every installed app, when LaunchServices can list them: one call
+	/// instead of one per app, and the only way to find updates for apps
+	/// installed without Ksign.
+	private var _installedList: [String: String]?
+	private var _listLoading = false
+	private var _updatesScheduled = false
 
 	/// Apps Ksign installed itself: bundle identifier -> version.
 	private var _records: [String: String]
@@ -55,7 +63,9 @@ final class AppPresenceStore: ObservableObject {
 		NotificationCenter.default
 			.publisher(for: UIApplication.willEnterForegroundNotification)
 			.sink { [weak self] _ in
-				guard let self, !self._probes.isEmpty || !self._failedOpens.isEmpty else { return }
+				guard let self else { return }
+				self._reloadInstalledList()
+				guard !self._probes.isEmpty || !self._failedOpens.isEmpty else { return }
 				self._probes.removeAll()
 				self._failedOpens.removeAll()
 				self.revision &+= 1
@@ -64,8 +74,22 @@ final class AppPresenceStore: ObservableObject {
 
 		NotificationCenter.default
 			.publisher(for: UIApplication.willResignActiveNotification)
-			.sink { [weak self] _ in self?._openWatch?.resigned = true }
+			.sink { [weak self] _ in
+				self?._openWatch?.resigned = true
+				QuickActions.refresh()
+				CertificateExpiry.scheduleReminders()
+			}
 			.store(in: &_cancellables)
+
+		// Updates follow the sources and what is installed.
+		SourcesViewModel.shared.$revision
+			.sink { [weak self] _ in self?._scheduleUpdates() }
+			.store(in: &_cancellables)
+		$revision
+			.sink { [weak self] _ in self?._scheduleUpdates() }
+			.store(in: &_cancellables)
+
+		_reloadInstalledList()
 	}
 
 	// MARK: Reading
@@ -109,8 +133,31 @@ final class AppPresenceStore: ObservableObject {
 				StorePresenter.shared.sign(imported)
 			}
 		case .get:
-			if let url = app.currentDownloadUrl {
+			// Download, then sign and install on their own when that is on.
+			if ExpressInstaller.isEnabled {
+				ExpressInstaller.shared.start(app)
+			} else if let url = app.currentDownloadUrl {
 				_ = DownloadManager.shared.startDownload(from: url, id: app.currentUniqueId)
+			}
+		}
+	}
+
+	/// Download only, whatever the one-tap setting says.
+	func download(_ app: ASRepository.App) {
+		if let url = app.currentDownloadUrl {
+			_ = DownloadManager.shared.startDownload(from: url, id: app.currentUniqueId)
+		}
+	}
+
+	/// Updates every app in `updates`, one after the other for the installs.
+	func updateAll() {
+		for update in updates {
+			let action = resolve(update.app).action
+			// Already downloaded: sign in turn, like a one-tap Get.
+			if action == .sign, ExpressInstaller.isEnabled, let imported = importedCopy(of: update.app.id) {
+				ExpressInstaller.shared.sign(imported)
+			} else {
+				perform(action, for: update.app)
 			}
 		}
 	}
@@ -144,7 +191,7 @@ final class AppPresenceStore: ObservableObject {
 		if app.currentDownloadUrl != nil {
 			let hasCopy = state.installedVersion != nil || state.signedVersion != nil || state.importedVersion != nil
 			items.append(StoreMenuItem(id: "download", title: hasCopy ? .localized("Download Again") : .localized("Download"), systemImage: "arrow.down.circle") { [weak self] in
-				self?.perform(.get, for: app)
+				self?.download(app)
 			})
 		}
 		if let id = app.id {
@@ -186,6 +233,7 @@ final class AppPresenceStore: ObservableObject {
 		guard let identifier, !identifier.isEmpty else { return }
 		_records[identifier] = version ?? ""
 		UserDefaults.standard.set(_records, forKey: Self._recordsKey)
+		_installedList?[identifier] = version ?? ""
 		_failedOpens.remove(identifier)
 		_probes[identifier] = nil
 		revision &+= 1
@@ -209,7 +257,7 @@ final class AppPresenceStore: ObservableObject {
 			})
 		}
 		actions.append(UIAlertAction(title: .localized("Download"), style: .default) { [weak self] _ in
-			self?.perform(.get, for: app)
+			self?.download(app)
 		})
 		UIAlertController.showAlertWithCancel(
 			title: .localized("Couldn't open ‘%@’", arguments: app.currentName),
@@ -263,12 +311,123 @@ final class AppPresenceStore: ObservableObject {
 		guard touchesApps else { return }
 		_index = nil
 		revision &+= 1
+
+		// A download started with one tap has been imported: sign it.
+		let imported = (note.userInfo?[NSInsertedObjectsKey] as? Set<NSManagedObject>)?.compactMap { $0 as? Imported } ?? []
+		if !imported.isEmpty {
+			ExpressInstaller.shared.imported(imported)
+		}
+	}
+
+	// MARK: Filters
+
+	enum Filter: String, CaseIterable {
+		case all, installed, updates, notDownloaded
+	}
+
+	/// For the store list filter. Never starts a lookup: a source can list
+	/// 10,000 apps, so it only uses what is already known.
+	func matches(_ filter: Filter, _ app: ASRepository.App) -> Bool {
+		guard filter != .all else { return true }
+		guard let id = app.id, !id.isEmpty else { return filter == .notDownloaded }
+		let installed = _knownInstalledVersion(of: id)
+		switch filter {
+		case .all:
+			return true
+		case .installed:
+			return installed != nil
+		case .updates:
+			guard let installed, !installed.isEmpty, let offered = app.currentVersion else { return false }
+			return AppVersion.compare(offered, installed) == .orderedDescending
+		case .notDownloaded:
+			let index = _libraryIndex()
+			return installed == nil && index.signed[id] == nil && index.imported[id] == nil
+		}
+	}
+
+	private func _knownInstalledVersion(of bundleID: String) -> String? {
+		if _failedOpens.contains(bundleID) { return nil }
+		if let list = _installedList { return list[bundleID] }
+		if case .installed(let version) = _probes[bundleID] { return version }
+		if case .notInstalled = _probes[bundleID], _launchServicesSeesApps { return nil }
+		return _records[bundleID]
+	}
+
+	// MARK: Updates
+
+	private func _scheduleUpdates() {
+		guard !_updatesScheduled else { return }
+		_updatesScheduled = true
+		// Sources load one by one at launch: compute once they settle.
+		Task { @MainActor [weak self] in
+			try? await Task.sleep(nanoseconds: 400_000_000)
+			guard let self else { return }
+			self._updatesScheduled = false
+			self._computeUpdates()
+		}
+	}
+
+	private func _computeUpdates() {
+		var installed: [String: String] = [:]
+		if let list = _installedList {
+			installed = list
+		} else {
+			// Without the full list, only apps Ksign knows about: its installs
+			// and the library (looked up one by one).
+			let index = _libraryIndex()
+			for id in Set(_records.keys).union(index.signed.keys).union(index.imported.keys) {
+				if let version = _installedVersion(of: id) { installed[id] = version }
+			}
+		}
+		let repositories = Array(SourcesViewModel.shared.sources.values)
+		guard !installed.isEmpty, !repositories.isEmpty else {
+			if !updates.isEmpty { updates = [] }
+			return
+		}
+		Task.detached(priority: .utility) {
+			var offers: [StoreUpdate] = []
+			for repository in repositories {
+				for app in repository.apps {
+					guard let id = app.id, let version = installed[id] else { continue }
+					offers.append(StoreUpdate(source: repository, app: app, installedVersion: version))
+				}
+			}
+			let found = UpdateFinder.updates(installed: installed, offers: offers, id: { $0.app.id }, version: { $0.app.currentVersion })
+				.sorted { $0.app.currentName.localizedStandardCompare($1.app.currentName) == .orderedAscending }
+			await self._setUpdates(found)
+		}
+	}
+
+	private func _setUpdates(_ found: [StoreUpdate]) {
+		let key = { (list: [StoreUpdate]) in list.map { "\($0.id)@\($0.app.currentVersion ?? "")" } }
+		guard key(found) != key(updates) else { return }
+		updates = found
+	}
+
+	/// Reads every installed app in the background (one LaunchServices call).
+	private func _reloadInstalledList() {
+		guard !_listLoading else { return }
+		_listLoading = true
+		Task.detached(priority: .utility) {
+			let list = autoreleasepool { InstalledAppLookup.allInstalled() }
+			await self._setInstalledList(list)
+		}
+	}
+
+	private func _setInstalledList(_ list: [String: String]?) {
+		_listLoading = false
+		guard let list else { return }
+		if list != _installedList {
+			_installedList = list
+			revision &+= 1
+		}
 	}
 
 	// MARK: Installed apps
 
 	private func _installedVersion(of bundleID: String) -> String? {
 		if _failedOpens.contains(bundleID) { return nil }
+		if let list = _installedList { return list[bundleID] }
 		switch _probes[bundleID] {
 		case .installed(let version):
 			return version
@@ -326,6 +485,13 @@ final class AppPresenceStore: ObservableObject {
 	}
 }
 
+struct StoreUpdate: Identifiable {
+	let source: ASRepository
+	let app: ASRepository.App
+	let installedVersion: String
+	var id: String { app.id ?? app.currentUniqueId }
+}
+
 struct StoreMenuItem: Identifiable {
 	let id: String
 	let title: String
@@ -355,6 +521,35 @@ enum InstalledAppLookup {
 		_rawState(of: "invalid.ksign.probe.\(UUID().uuidString)") == .notInstalled
 	}
 
+	/// Every installed app (bundle ID -> version), or nil when LaunchServices
+	/// cannot list them from the sandbox (only Apple's or Ksign's own come back).
+	static func allInstalled() -> [String: String]? {
+		guard isReliable else { return nil }
+		let listSelector = NSSelectorFromString("allInstalledApplications")
+		guard
+			let workspaceClass = NSClassFromString("LSApplicationWorkspace") as? NSObject.Type,
+			let workspace = workspaceClass.perform(NSSelectorFromString("defaultWorkspace"))?.takeUnretainedValue() as? NSObject,
+			workspace.responds(to: listSelector),
+			let proxies = workspace.perform(listSelector)?.takeUnretainedValue() as? [NSObject]
+		else {
+			return nil
+		}
+		var list: [String: String] = [:]
+		for proxy in proxies {
+			guard let id = _string(proxy, "bundleIdentifier") ?? _string(proxy, "applicationIdentifier") else { continue }
+			list[id] = _string(proxy, "shortVersionString") ?? _string(proxy, "bundleVersion") ?? ""
+		}
+		let ownID = Bundle.main.bundleIdentifier
+		guard list.keys.contains(where: { $0 != ownID && !$0.hasPrefix("com.apple.") }) else { return nil }
+		return list
+	}
+
+	private static func _string(_ object: NSObject, _ key: String) -> String? {
+		guard object.responds(to: NSSelectorFromString(key)) else { return nil }
+		guard let value = object.value(forKey: key) as? String, !value.isEmpty else { return nil }
+		return value
+	}
+
 	private static func _rawState(of bundleID: String) -> State {
 		let proxySelector = NSSelectorFromString("applicationProxyForIdentifier:")
 		guard
@@ -379,62 +574,6 @@ enum InstalledAppLookup {
 		}
 		guard installed else { return .notInstalled }
 
-		for key in ["shortVersionString", "bundleVersion"] where proxy.responds(to: NSSelectorFromString(key)) {
-			if let version = proxy.value(forKey: key) as? String, !version.isEmpty {
-				return .installed(version)
-			}
-		}
-		return .installed("")
-	}
-}
-
-// MARK: - Presenting from the store
-
-/// Install and signing screens opened from the store, shown from the root of
-/// the app so they do not depend on the Library tab being loaded.
-@MainActor
-final class StorePresenter: ObservableObject {
-	static let shared = StorePresenter()
-
-	@Published var installing: AnyApp?
-	@Published var signing: AnyApp?
-
-	func install(_ app: AppInfoPresentable) {
-		installing = AnyApp(base: app)
-	}
-
-	func sign(_ app: AppInfoPresentable) {
-		signing = AnyApp(base: app, signAndInstall: true)
-	}
-
-	/// After signing from the store: install the copy that was just made.
-	func installLatestSigned() {
-		let request = NSFetchRequest<Signed>(entityName: "Signed")
-		request.sortDescriptors = [NSSortDescriptor(key: "date", ascending: false)]
-		request.fetchLimit = 1
-		guard let latest = (try? Storage.shared.context.fetch(request))?.first else { return }
-		// Let the signing screen finish closing first.
-		Task { @MainActor [weak self] in
-			try? await Task.sleep(nanoseconds: 500_000_000)
-			self?.install(latest)
-		}
-	}
-}
-
-struct StorePresenterHost: ViewModifier {
-	@ObservedObject private var _presenter = StorePresenter.shared
-
-	func body(content: Content) -> some View {
-		content
-			.sheet(item: $_presenter.installing) { app in
-				InstallPreviewView(app: app.base, isSharing: false)
-					.presentationDetents([.height(200)])
-					.presentationDragIndicator(.visible)
-			}
-			.fullScreenCover(item: $_presenter.signing) { app in
-				SigningView(app: app.base, signAndInstall: true) {
-					StorePresenter.shared.installLatestSigned()
-				}
-			}
+		return .installed(_string(proxy, "shortVersionString") ?? _string(proxy, "bundleVersion") ?? "")
 	}
 }

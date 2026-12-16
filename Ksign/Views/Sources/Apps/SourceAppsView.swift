@@ -9,6 +9,7 @@ import SwiftUI
 import AltSourceKit
 import NimbleViews
 import UIKit
+import Combine
 
 // MARK: - Extension: View (Enil)
 extension SourceAppsView {
@@ -39,6 +40,9 @@ struct SourceAppsView: View {
     @State var isLoading = true
     @State var hasLoadedOnce = false
     @State private var _searchText = ""
+    @State private var _filter: AppPresenceStore.Filter = .all
+    @State private var _updateCount = 0
+    @State private var _presenceRevision = 0
     var fromAppStore: Bool = false
     
     private var _navigationTitle: String {
@@ -74,6 +78,8 @@ struct SourceAppsView: View {
                     searchText: $_searchText,
                     sortOption: $_sortOption,
                     sortAscending: $_sortAscending,
+                    presenceFilter: _filter,
+                    presenceRevision: _filter == .all ? 0 : _presenceRevision,
                     onSelect: {self._selectedRoute = $0},
                     onSelectNews: { self._selectedNews = $0 }
                 )
@@ -140,6 +146,18 @@ struct SourceAppsView: View {
                         Text(.localized("Sources"))
                     }
                 }
+                
+                if _updateCount > 0 {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        NavigationLink {
+                            UpdatesView()
+                        } label: {
+                            Label("\(_updateCount)", systemImage: "arrow.down.app")
+                                .labelStyle(.titleAndIcon)
+                        }
+                        .accessibilityLabel(Text(.localized("Updates")))
+                    }
+                }
             }
             
             NBToolbarButton(
@@ -153,7 +171,7 @@ struct SourceAppsView: View {
             }
             
             NBToolbarMenu(
-                systemImage: "line.3.horizontal.decrease",
+                systemImage: _filter == .all ? "line.3.horizontal.decrease" : "line.3.horizontal.decrease.circle.fill",
                 style: .icon,
                 placement: .topBarTrailing
             ) {
@@ -171,6 +189,13 @@ struct SourceAppsView: View {
         }
         .onReceive(viewModel.$revision) { _ in
             _load()
+        }
+        .onReceive(AppPresenceStore.shared.$updates.map(\.count).removeDuplicates()) { count in
+            _updateCount = count
+        }
+        .onReceive(AppPresenceStore.shared.$revision.debounce(for: .milliseconds(300), scheduler: RunLoop.main)) { revision in
+            // Only matters while a filter is on (Installed, Updates...).
+            if _filter != .all { _presenceRevision = revision }
         }
         .onChange(of: _sortOption) { newValue in
             _sortOptionRawValue = newValue.rawValue
@@ -222,6 +247,24 @@ extension SourceAppsView {
             ForEach(SortOption.allCases, id: \.displayName) { opt in
                 _sortButton(for: opt)
             }
+        }
+        Section(.localized("Show")) {
+            Picker(.localized("Show"), selection: $_filter) {
+                ForEach(AppPresenceStore.Filter.allCases, id: \.self) { filter in
+                    Text(Self.filterName(filter)).tag(filter)
+                }
+            }
+            .pickerStyle(.inline)
+            .labelsHidden()
+        }
+    }
+    
+    static func filterName(_ filter: AppPresenceStore.Filter) -> String {
+        switch filter {
+        case .all: .localized("All Apps")
+        case .installed: .localized("Installed Apps")
+        case .updates: .localized("Updates")
+        case .notDownloaded: .localized("Not Downloaded")
         }
     }
     

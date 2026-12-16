@@ -65,6 +65,11 @@ struct LibraryView: View {
     var body: some View {
 		NBNavigationView(.localized("Library")) {
 			VStack(spacing: 0) {
+				CertificateExpiryBanner { apps in
+					_selectedApps = Set(apps.compactMap(\.uuid))
+					_isBulkSigningPresenting = true
+				}
+				
 				Picker("", selection: $_selectedTab) {
 					Text(.localized("Downloaded Apps")).tag(0)
 					Text(.localized("Signed Apps")).tag(1)
@@ -186,7 +191,10 @@ struct LibraryView: View {
                 DylibsView(app: app.base)
 					.compatNavigationTransition(id: app.base.uuid ?? "", ns: _namespace)
 			}
-			.fullScreenCover(isPresented: $_isBulkSigningPresenting) {
+			.fullScreenCover(isPresented: $_isBulkSigningPresenting, onDismiss: {
+				// Apps picked by the certificate banner, not in edit mode.
+				if !_isEditMode.isEditing { _selectedApps.removeAll() }
+			}) {
 				BulkSigningView(apps: _selectedApps.compactMap { id in
 					(_importedApps.first(where: { $0.uuid == id }) as AppInfoPresentable?)
 					?? (_signedApps.first(where: { $0.uuid == id }) as AppInfoPresentable?)

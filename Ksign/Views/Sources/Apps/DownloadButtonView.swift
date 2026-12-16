@@ -17,6 +17,8 @@ struct DownloadButtonView: View {
 	@ObservedObject private var downloadManager = DownloadManager.shared
 	// Installed, signed or downloaded already: Open / Install / Sign instead of Get.
 	@ObservedObject private var presence = AppPresenceStore.shared
+	// "Get" in one tap: signing after the download.
+	@ObservedObject private var express = ExpressInstaller.shared
 
 	@State private var downloadProgress: Double = 0
 	@State private var cancellable: AnyCancellable?
@@ -41,6 +43,21 @@ struct DownloadButtonView: View {
 						downloadManager.cancelDownload(currentDownload)
 					}
 				}
+				.compatTransition()
+			} else if let stage = express.stage(of: app.id), stage != .downloading {
+				HStack(spacing: 6) {
+					ProgressView()
+						.controlSize(.small)
+					Text(stage == .signing ? String.localized("Signing") : String.localized("Waiting"))
+						.font(.subheadline.bold())
+						.foregroundStyle(.secondary)
+						.lineLimit(1)
+						.fixedSize()
+				}
+				.padding(.horizontal, 12)
+				.padding(.vertical, 6)
+				.background(Color(uiColor: .quaternarySystemFill))
+				.clipShape(Capsule())
 				.compatTransition()
 			} else {
 				let resolved = presence.resolve(app)
@@ -116,6 +133,50 @@ struct DownloadButtonView: View {
 
 		cancellable = publisher.sink { _, _ in
 			downloadProgress = download.overallProgress
+		}
+	}
+}
+
+/// Small mark on a store icon: installed and up to date, or update available.
+struct PresenceBadgeView: View {
+	let app: ASRepository.App
+	@ObservedObject private var _presence = AppPresenceStore.shared
+
+	var body: some View {
+		let resolved = _presence.resolve(app)
+		if resolved.action == .open {
+			_badge("checkmark.circle.fill", color: .green)
+				.accessibilityLabel(Text(.localized("Installed")))
+		} else if resolved.isUpdate {
+			_badge("arrow.up.circle.fill", color: .accentColor)
+				.accessibilityLabel(Text(.localized("Update")))
+		}
+	}
+
+	private func _badge(_ systemImage: String, color: Color) -> some View {
+		Image(systemName: systemImage)
+			.font(.system(size: 17, weight: .semibold))
+			.symbolRenderingMode(.palette)
+			.foregroundStyle(.white, color)
+			.background(Circle().fill(Color(uiColor: .systemBackground)).padding(-1.5))
+	}
+}
+
+/// "Installed 1.2" on the app page when the installed version is not the
+/// one the source offers.
+struct InstalledVersionLabel: View {
+	let app: ASRepository.App
+	@ObservedObject private var _presence = AppPresenceStore.shared
+
+	var body: some View {
+		if
+			let installed = _presence.presence(for: app.id).installedVersion,
+			!installed.isEmpty,
+			installed != app.currentVersion
+		{
+			Text(verbatim: .localized("Installed %@", arguments: installed))
+				.font(.caption)
+				.foregroundStyle(.secondary)
 		}
 	}
 }
