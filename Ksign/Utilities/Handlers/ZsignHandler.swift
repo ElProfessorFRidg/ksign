@@ -51,7 +51,10 @@ final class ZsignHandler {
             customIdentifier: _options.appIdentifier ?? "",
             customName: _options.appName ?? "",
             customVersion: _options.appVersion ?? "",
-            removeProvision: !_options.removeProvisioning
+            removeProvision: !_options.removeProvisioning,
+            // Required: zsign() calls this block without checking it, so
+            // leaving it out crashed the app at the end of every signing.
+            completion: { _ in }
         )
         // zsign stops at the first file it cannot sign: an app with an
         // unsigned binary would not open, so it is not kept.
@@ -68,7 +71,8 @@ final class ZsignHandler {
 			customName: _options.appName ?? "",
 			customVersion: _options.appVersion ?? "",
 			adhoc: true,
-            removeProvision: !_options.removeProvisioning
+            removeProvision: !_options.removeProvisioning,
+            completion: { _ in } // required, see sign()
         )
         if !signed {
             throw SigningFileHandlerError.signFailed

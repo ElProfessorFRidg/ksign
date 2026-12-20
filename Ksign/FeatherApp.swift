@@ -18,6 +18,7 @@ struct FeatherApp: App {
 	@StateObject var accentColorManager = AccentColorManager.shared
     @StateObject var extractManager = ExtractManager.shared
 	@StateObject var logsManager = LogsManager.shared
+	@StateObject var crashLog = CrashLog.shared
 	let storage = Storage.shared
 
 	var body: some Scene {
@@ -41,6 +42,18 @@ struct FeatherApp: App {
 				accentColorManager.updateGlobalTintColor()
 				if logsManager.isCapturing { logsManager.startCapture() }
 				_reportLibraryReset()
+				crashLog.offerUnseenCrash()
+			}
+			.alert(.localized("Ksign Stopped Unexpectedly"), isPresented: $crashLog.isAlertPresented) {
+				Button(.localized("View Log")) { crashLog.presented = crashLog.unseenCrash }
+				Button(.localized("OK"), role: .cancel) {}
+			} message: {
+				Text(.localized("The log of that session was saved."))
+			}
+			.sheet(item: $crashLog.presented) { log in
+				NavigationStack {
+					LogFileView(log: log, showsClose: true)
+				}
 			}
 			.task {
 				// Sources open instantly: start reading saved copies at launch.
@@ -114,7 +127,8 @@ class AppDelegate: NSObject, UIApplicationDelegate {
         _ application: UIApplication,
         didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil
     ) -> Bool {
-        
+        // Before anything else, so a crash at launch is logged too.
+        CrashLog.shared.start()
         _createPipeline()
         _createSourcesDirectory()
         if !UserDefaults.standard.bool(forKey: "hasInitializedBuiltInSources") {

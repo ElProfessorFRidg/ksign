@@ -19,21 +19,42 @@ final class LogsManager: ObservableObject {
 #endif
 
 	private var _stdoutPipe: Pipe?
+	/// The real stdout and stderr, put back when capture stops.
+	private var _originalStdout: Int32 = -1
+	private var _originalStderr: Int32 = -1
 
 	private init() { }
 
+	/// Sends stdout and stderr (where Swift writes its fatal errors) to a pipe
+	/// read here, shown in Logs and written to the session log on disk.
 	func startCapture() {
 		if _stdoutPipe != nil { return }
 		isCapturing = true
 
-		_stdoutPipe = Pipe()
+		let pipe = Pipe()
+		_stdoutPipe = pipe
+		if _originalStdout < 0 { _originalStdout = dup(STDOUT_FILENO) }
+		if _originalStderr < 0 { _originalStderr = dup(STDERR_FILENO) }
+		fflush(stdout)
+		fflush(stderr)
+		dup2(pipe.fileHandleForWriting.fileDescriptor, STDOUT_FILENO)
+		dup2(pipe.fileHandleForWriting.fileDescriptor, STDERR_FILENO)
+		// A pipe makes stdout fully buffered: lines waited in a 4 KB buffer
+		// and were lost in a crash. Line by line, they reach the pipe at once.
+		setvbuf(stdout, nil, _IOLBF, 0)
+		ks_crashlog_set_pipe(pipe.fileHandleForReading.fileDescriptor)
 
-		if let out = _stdoutPipe { _redirect(fd: STDOUT_FILENO, to: out) }
-
-		_setupReadHandler(for: _stdoutPipe)
+		_setupReadHandler(for: pipe)
 	}
 
+	/// Puts stdout and stderr back before letting the pipe go: writing to a
+	/// pipe nobody reads used to end the app (SIGPIPE) at the next print.
 	func stopCapture() {
+		ks_crashlog_set_pipe(-1)
+		fflush(stdout)
+		fflush(stderr)
+		if _originalStdout >= 0 { dup2(_originalStdout, STDOUT_FILENO) }
+		if _originalStderr >= 0 { dup2(_originalStderr, STDERR_FILENO) }
 		_stdoutPipe?.fileHandleForReading.readabilityHandler = nil
 
 		_stdoutPipe = nil
@@ -61,18 +82,15 @@ final class LogsManager: ObservableObject {
 		return logText
 	}
 
-	private func _redirect(fd: Int32, to pipe: Pipe) {
-		let handle = pipe.fileHandleForWriting
-		dup2(handle.fileDescriptor, fd)
-	}
-
 	private func _setupReadHandler(for pipe: Pipe?) {
 		guard let pipe else { return }
 		pipe.fileHandleForReading.readabilityHandler = { [weak self] handle in
 			guard let self else { return }
 			
             let data = handle.availableData
-			guard !data.isEmpty, let text = String(data: data, encoding: .utf8) else { return }
+			guard !data.isEmpty else { return }
+			CrashLog.shared.write(data)
+			let text = String(decoding: data, as: UTF8.self)
 
 			let lines = text.split(separator: "\n", omittingEmptySubsequences: true).map(String.init)
 			guard !lines.isEmpty else { return }

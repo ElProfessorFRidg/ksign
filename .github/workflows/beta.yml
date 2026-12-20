@@ -127,6 +127,13 @@ jobs:
           xcrun swiftc -O -parse-as-library Ksign/Utilities/Packaging/FileClone.swift scripts/CloneChecks.swift -o "$RUNNER_TEMP/clone-checks"
           "$RUNNER_TEMP/clone-checks"
 
+      - name: Check crash log
+        run: |
+          P=Ksign/Utilities/CrashLog
+          xcrun clang -O1 -Wall -Wextra -Werror -std=gnu11 -I$P scripts/crashlog_check.c $P/KSCrashLog.c -o "$RUNNER_TEMP/crashlog-check"
+          python3 scripts/crashlog_checks.py "$RUNNER_TEMP/crashlog-check"
+          python3 scripts/check_zsign_calls.py
+
       - name: Check license files
         run: |
           missing=0
