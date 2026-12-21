@@ -160,12 +160,16 @@ final class SourcesViewModel: ObservableObject {
     }
 
     /// Changes only when one of these sources changes, so an opened source is not
-    /// reloaded every time an unrelated source finishes loading.
+    /// reloaded every time an unrelated source finishes loading. Read it together
+    /// with `sources`: it covers which of them are loaded, not only their content
+    /// (a source already decoded is assigned without a new stamp).
     func revision(for objects: [AltSource]) -> Int {
         var hasher = Hasher()
-        for url in objects.compactMap(\.sourceURL) {
+        for object in objects {
+            guard let url = object.sourceURL else { continue }
             hasher.combine(url)
             hasher.combine(_stamps[url] ?? 0)
+            hasher.combine(sources[object] != nil)
         }
         return hasher.finalize()
     }

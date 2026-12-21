@@ -17,3 +17,11 @@ xcrun swiftc -O -swift-version 5 -parse-as-library \
   -o "$CHECK_DIR/source-checks"
 "$CHECK_DIR/source-checks"
 
+# The app list and its search, including the crash after adding a source.
+xcrun swiftc -O -swift-version 5 -parse-as-library \
+  AltSourceKit/Sources/AltSourceKit/Models/ASRepository.swift \
+  AltSourceKit/Sources/AltSourceKit/Extensions/Array/Array+safe.swift \
+  Ksign/Views/Sources/Apps/SourceAppsIndex.swift \
+  scripts/SourceSearchChecks.swift \
+  -o "$CHECK_DIR/search-checks"
+"$CHECK_DIR/search-checks"
