@@ -37,13 +37,15 @@ final class ArchiveHandler: NSObject {
 	/// exporting it again reuses that copy as long as no file of the app changed.
 	/// If the app is already being packaged (in the background after signing),
 	/// this waits for that job instead of packaging it twice.
-	func archive() async throws -> URL {
+	/// - Parameter forSharing: an exported .ipa uses the compression level from
+	///   Settings; one for installing is never compressed (see `installLevel`).
+	func archive(forSharing: Bool = false) async throws -> URL {
 		guard let appUrl = _appUrl else {
 			throw SigningFileHandlerError.appNotFound
 		}
 		let job = await PackagingQueue.shared.job(
 			for: appUrl,
-			level: Self.getCompressionLevel(),
+			level: forSharing ? Self.getCompressionLevel() : Self.installLevel,
 			// .background is throttled for CPU and disk by iOS, while the user
 			// watches the progress bar.
 			priority: .userInitiated
@@ -142,6 +144,12 @@ final class ArchiveHandler: NSObject {
 		
 		return dest
 	}
+	
+	/// Packages for installing are stored, not compressed: iOS extracts the
+	/// .ipa while it receives it ("Sending Payload"), on one core, and
+	/// inflating deflated files there is slower than reading a bigger file
+	/// from this device. Packaging stored is also the fast path (IPAPacker).
+	nonisolated static let installLevel = 0
 	
 	nonisolated static func getCompressionLevel() -> Int {
 		UserDefaults.standard.integer(forKey: "Feather.compressionLevel")
