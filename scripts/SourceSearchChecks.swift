@@ -1,6 +1,16 @@
 // Checks Ksign/Views/Sources/Apps/SourceAppsIndex.swift, the list and search of
 // the App Store tab. Run by scripts/check-source-loading.sh.
 import Foundation
+import SwiftUI
+
+// As in SourceLoadingChecks: colors are not checked, and the app's own
+// conformance needs UIKit.
+extension Color: Decodable {
+	public init(from decoder: Decoder) throws {
+		_ = try decoder.singleValueContainer().decode(String.self)
+		self = .clear
+	}
+}
 
 @main
 enum SourceSearchChecks {
