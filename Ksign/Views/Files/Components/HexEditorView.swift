@@ -271,7 +271,7 @@ class HexEditorViewModel: ObservableObject {
                 defer { try? fileHandle.close() }
                 
                 try fileHandle.seek(toOffset: UInt64(currentOffset))
-                fileData = fileHandle.readData(ofLength: min(maxDisplayBytes, fileSize - currentOffset))
+                fileData = fileHandle.readData(ofLength: max(0, min(maxDisplayBytes, fileSize - currentOffset)))
                 
                 await MainActor.run {
                     _processFileData()

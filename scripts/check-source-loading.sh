@@ -18,7 +18,9 @@ xcrun swiftc -O -swift-version 5 -parse-as-library \
 "$CHECK_DIR/source-checks"
 
 # The app list and its search, including the crash after adding a source.
+xcrun clang -O2 -Wall -Wextra -Werror -std=gnu11 -c Ksign/Utilities/Search/KSFind.c -o "$CHECK_DIR/KSFind.o"
 xcrun swiftc -O -swift-version 5 -parse-as-library \
+  -import-objc-header Ksign/Utilities/Search/KSFind.h "$CHECK_DIR/KSFind.o" \
   AltSourceKit/Sources/AltSourceKit/Models/ASRepository.swift \
   AltSourceKit/Sources/AltSourceKit/Extensions/Array/Array+safe.swift \
   Ksign/Views/Sources/Apps/SourceAppsIndex.swift \

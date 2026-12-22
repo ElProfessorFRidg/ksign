@@ -218,8 +218,10 @@ class ExtractionService {
     
     private static func extractTarEntries(_ entries: [TarEntry], to destinationURL: URL) throws {
         for entry in entries {
-            let entryPath = entry.info.name
-            let fullPath = destinationURL.appendingPathComponent(entryPath)
+            guard let fullPath = destinationURL.appendingArchivePath(entry.info.name) else {
+                print("Skipped, outside the archive: \(entry.info.name)")
+                continue
+            }
             
             if entry.info.type == .directory {
                 try FileManager.default.createDirectory(at: fullPath, withIntermediateDirectories: true)

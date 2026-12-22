@@ -51,7 +51,8 @@ final class ArchiveHandler: NSObject {
 			priority: .userInitiated
 		)
 		let viewModel = self.viewModel
-		let name = _app.name ?? appUrl.deletingPathExtension().lastPathComponent
+		let app = _app
+		let name = Storage.shared.onContext { app.name } ?? appUrl.deletingPathExtension().lastPathComponent
 		let watcher = Task { @MainActor in
 			let start = Date()
 			let taskID = "package_\(appUrl.path.md5)"
@@ -126,12 +127,17 @@ final class ArchiveHandler: NSObject {
 	}
 	
 	func moveToArchive(_ package: URL, shouldOpen: Bool = false) async throws -> URL? {
-		let appendingString = "\(_app.name!)_\(_app.version!)_\(Int(Date().timeIntervalSince1970)).ipa"
-		let dest = _fileManager.archives.appendingPathComponent(appendingString)
+		let app = _app
+		let (name, version) = Storage.shared.onContext { (app.name ?? "App", app.version ?? "0") }
+		// A slash in the name would make it a folder that does not exist.
+		let fileName = "\(name)_\(version)_\(Int(Date().timeIntervalSince1970)).ipa"
+			.replacingOccurrences(of: "/", with: "-")
+			.replacingOccurrences(of: ":", with: "-")
+		let dest = _fileManager.archives.appendingPathComponent(fileName)
 		
 		// The package is kept for later installs: copy it (a clone on APFS,
 		// instant and without using more space) instead of moving it.
-		try? _fileManager.cloneItem(
+		try _fileManager.cloneItem(
 			at: package,
 			to: dest
 		)

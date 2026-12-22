@@ -33,7 +33,9 @@ enum FR {
 					completion(nil)
 				}
 			} catch {
-				try await handler.clean()
+				// `try?`: a failed clean-up must not swallow the answer, the
+				// import would stay in progress forever.
+				try? await handler.clean()
 				await MainActor.run {
 					completion(error)
 				}

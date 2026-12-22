@@ -25,7 +25,7 @@ struct BulkInstallProgressView: View {
         let method = UserDefaults.standard.integer(forKey: "Feather.installationMethod")
         let viewModel = InstallerStatusViewModel(isIdevice: method == 1)
         self._viewModel = StateObject(wrappedValue: viewModel)
-        self._installer = StateObject(wrappedValue: try! ServerInstaller(app: app, viewModel: viewModel))
+        self._installer = StateObject(wrappedValue: ServerInstaller(app: app, viewModel: viewModel))
     }
     
     var body: some View {
@@ -38,7 +38,7 @@ struct BulkInstallProgressView: View {
         .onReceive(viewModel.$status) { newStatus in
             if case .ready = newStatus {
                 if _serverMethod == 0 {
-                    UIApplication.shared.open(URL(string: installer.iTunesLink)!)
+                    UIApplication.open(installer.iTunesLink)
                 } else if _serverMethod == 1 {
                     _isWebviewPresenting = true
                 }
@@ -47,7 +47,7 @@ struct BulkInstallProgressView: View {
             if case .installing = newStatus {
                 if progressTask == nil {
                     progressTask = startInstallProgressPolling(
-                        bundleID: app.identifier!,
+                        bundleID: app.identifier ?? "",
                         viewModel: viewModel
                     )
                 }
@@ -90,6 +90,7 @@ struct BulkInstallProgressView: View {
                 let packageUrl = try await handler.archive()
                 
                 if await _installationMethod == 0 {
+                    if let error = await installer.startError { throw error }
                     await MainActor.run {
                         installer.packageUrl = packageUrl
                         viewModel.status = .ready
@@ -97,7 +98,7 @@ struct BulkInstallProgressView: View {
                     
                     if case .installing = await viewModel.status {
                         let task = await startInstallProgressPolling(
-                            bundleID: app.identifier!,
+                            bundleID: app.identifier ?? "",
                             viewModel: viewModel
                         )
 
@@ -107,11 +108,13 @@ struct BulkInstallProgressView: View {
                     }
                 } else if await _installationMethod == 1 {
                     let proxy = await InstallationProxy(viewModel: viewModel)
-                    try await proxy.install(at: packageUrl, suspend: app.identifier == Bundle.main.bundleIdentifier!)
+                    try await proxy.install(at: packageUrl, suspend: app.identifier == Bundle.main.bundleIdentifier)
                 }
                 
             } catch {
+                print("Install failed: \(error.localizedDescription)")
                 await MainActor.run {
+                    viewModel.status = .broken(error)
                     HeartbeatManager.shared.start(true)
                 }
             }

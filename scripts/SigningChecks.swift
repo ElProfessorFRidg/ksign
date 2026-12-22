@@ -14,6 +14,48 @@ enum SigningChecks {
 		}
 	}
 
+	/// A .deb comes from anywhere: read it, or refuse it, never crash.
+	static func tweakArchives() {
+		func require(_ condition: Bool, _ message: String) {
+			if !condition { print("FAIL .deb: \(message)"); exit(1) }
+		}
+		func member(_ name: String, _ content: String, owner: String = "0", size: String? = nil) -> Data {
+			func pad(_ text: String, _ width: Int) -> String { text.padding(toLength: width, withPad: " ", startingAt: 0) }
+			let header = pad(name, 16) + pad("1700000000", 12) + pad(owner, 6) + pad(owner, 6) + pad("100644", 8) + pad(size ?? String(content.utf8.count), 10) + "`\n"
+			return Data(header.utf8) + Data(content.utf8) + (content.utf8.count % 2 == 1 ? Data("\n".utf8) : Data())
+		}
+		let magic = Data("!<arch>\n".utf8)
+		func read(_ data: Data) -> [ARFileModel]? { try? AR(data: data).extract() }
+		
+		let good = magic + member("debian-binary", "2.0\n") + member("control.tar.gz", "abc") + member("data.tar.xz/", "hello")
+		let files = read(good)
+		require(files?.map(\.name) == ["debian-binary", "control.tar.gz", "data.tar.xz"], "names \(files?.map(\.name) ?? [])")
+		require(files?.last.map { String(decoding: $0.content, as: UTF8.self) } == "hello", "content")
+		// Blank owner, empty member and padding at the end are all legitimate.
+		require(read(magic + member("a", "x", owner: "") + member("empty", "") + Data("\n\n".utf8))?.count == 2, "blank fields")
+		// A slice does not start at index 0.
+		require(read((Data("junk".utf8) + good).dropFirst(4))?.count == 3, "slice of a larger file")
+		for (label, data) in [
+			("empty file", Data()), ("short file", Data("!<ar".utf8)), ("not an archive", Data(repeating: 65, count: 500)),
+			("truncated", good.dropLast(4)), ("size too large", magic + member("a", "x", size: "9999999999")),
+			("negative size", magic + member("a", "x", size: "-5")), ("no size", magic + member("a", "x", size: "")),
+			("path in a name", magic + member("../../evil", "x")), ("no name", magic + member("", "x")), ("parent folder", magic + member("..", "x")),
+		] { require(read(data) == nil, "\(label) accepted") }
+		
+		var random = SystemRandomNumberGenerator()
+		for _ in 0..<20_000 {
+			var bytes = Data(good)
+			for _ in 0..<Int.random(in: 1...6, using: &random) { bytes[Int.random(in: 0..<bytes.count, using: &random)] = UInt8.random(in: 0...255, using: &random) }
+			_ = read(bytes.prefix(Int.random(in: 0...bytes.count, using: &random)))
+		}
+		
+		let folder = URL(fileURLWithPath: "/tmp/tweak")
+		require(folder.appendingArchivePath("./Library/A/b.dylib")?.path == "/tmp/tweak/Library/A/b.dylib", "path in the archive")
+		require(folder.appendingArchivePath("/var/jb/a")?.path == "/tmp/tweak/var/jb/a", "absolute path kept inside")
+		require(folder.appendingArchivePath("a/../../x") == nil && folder.appendingArchivePath("../x") == nil, "path out of the archive")
+		require(folder.appendingArchivePath("a..b/c")?.path == "/tmp/tweak/a..b/c", "dots in a name")
+	}
+	
 	static func main() {
 		let r = PluginIdentifiers.renamed
 		expect(r("app.ish.iSH.FileProvider", "app.ish.iSH", "app.ish.iSH.a") == "app.ish.iSH.a.FileProvider", "extension gets the new prefix")
@@ -66,6 +108,7 @@ enum SigningChecks {
 		expect(PluginIdentifiers.readPlist(root.appendingPathComponent("Info.plist"))?["CFBundleIdentifier"] as? String == "com.old", "root left to the signing options")
 		try? FileManager.default.removeItem(at: root.deletingLastPathComponent())
 
-		print("Signing checks passed (identifiers, plist keys, nested bundles)")
+		tweakArchives()
+		print("Signing checks passed (identifiers, plist keys, nested bundles, .deb archives)")
 	}
 }

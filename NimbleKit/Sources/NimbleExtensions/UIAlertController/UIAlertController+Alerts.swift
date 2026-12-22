@@ -15,7 +15,7 @@ extension UIAlertController {
     ///   - message: Alert message
     ///   - actions: Alert actions
     static public func showAlertWithCancel(
-        _ presenter: UIViewController = UIApplication.topViewController()!,
+        _ presenter: UIViewController? = UIApplication.topViewController(),
         _ popoverFromView: UIView? = nil,
         title: String?,
         message: String?,
@@ -45,7 +45,7 @@ extension UIAlertController {
 	///   - isCancel: If true, sets action style to cancel and no handler
 	///   - action: Closure to run when OK is tapped (ignored if isCancel is true)
 	static public func showAlertWithOk(
-		_ presenter: UIViewController = UIApplication.topViewController()!,
+		_ presenter: UIViewController? = UIApplication.topViewController(),
 		_ popoverFromView: UIView? = nil,
 		title: String?,
 		message: String?,
@@ -83,7 +83,7 @@ extension UIAlertController {
 	///   - title: Alert title
 	///   - message: Alert message
 	static public func showAlertWithRestart(
-		_ presenter: UIViewController = UIApplication.topViewController()!,
+		_ presenter: UIViewController? = UIApplication.topViewController(),
 		_ popoverFromView: UIView? = nil,
 		title: String?,
 		message: String?,
@@ -115,7 +115,7 @@ extension UIAlertController {
 	///   - message: Alert message
 	///   - actions: Alert actions
 	static public func showAlert(
-		_ presenter: UIViewController = UIApplication.topViewController()!,
+		_ presenter: UIViewController? = UIApplication.topViewController(),
 		_ popoverFromView: UIView? = nil,
 		title: String?,
 		message: String?,
@@ -135,11 +135,11 @@ extension UIAlertController {
 			popover.permittedArrowDirections = .any
 		}
 		
-		presenter.present(alert, animated: true)
+		_present(alert, from: presenter)
 	}
 
     static public func showAlertWithTextBox(
-        _ presenter: UIViewController = UIApplication.topViewController()!,
+        _ presenter: UIViewController? = UIApplication.topViewController(),
         _ popoverFromView: UIView? = nil,
         title: String?,
         message: String?,
@@ -172,6 +172,16 @@ extension UIAlertController {
             popover.sourceRect = view.bounds
             popover.permittedArrowDirections = .any
         }
-        presenter.present(alert, animated: true)
+        _present(alert, from: presenter)
     }
+	
+	/// Without a window (launch, scene being replaced) there is nothing to
+	/// present on: the message goes to the logs instead of ending the app.
+	static private func _present(_ alert: UIAlertController, from presenter: UIViewController?) {
+		guard let presenter else {
+			print("[Alert] No window for: \(alert.title ?? "") \(alert.message ?? "")")
+			return
+		}
+		presenter.present(alert, animated: true)
+	}
 }

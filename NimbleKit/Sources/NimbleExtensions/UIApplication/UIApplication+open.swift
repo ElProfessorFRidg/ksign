@@ -13,6 +13,7 @@ extension UIApplication {
 	}
 	
 	static public func open(_ urlString: String) {
-		Self.shared.open(URL(string: urlString)!, options: [:])
+		guard let url = URL(string: urlString) else { return }
+		Self.shared.open(url, options: [:])
 	}
 }

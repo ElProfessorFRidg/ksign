@@ -51,8 +51,9 @@ struct SourceAppsTableRepresentableView: UIViewRepresentable {
         coordinator.uiTableView = tableView
         
         let sourcesChanged = coordinator.revision != revision
+        let searchChanged = coordinator.searchText != searchText
         let changed = sourcesChanged
-            || coordinator.searchText != searchText
+            || searchChanged
             || coordinator.sortOption != sortOption
             || coordinator.sortAscending != sortAscending
             || coordinator.presenceFilter != presenceFilter
@@ -66,7 +67,7 @@ struct SourceAppsTableRepresentableView: UIViewRepresentable {
         coordinator.presenceFilter = presenceFilter
         coordinator.presenceRevision = presenceRevision
         
-        coordinator.reload(sources: sourcesChanged ? sources : nil)
+        coordinator.reload(sources: sourcesChanged ? sources : nil, isTyping: searchChanged)
         if sourcesChanged {
             coordinator.updateNewsHeader(in: tableView, onSelectNews: onSelectNews)
         }
@@ -147,8 +148,11 @@ extension SourceAppsTableRepresentableView { class Coordinator: NSObject, UITabl
     /// Computes the list again, from new `sources` if given, and shows it.
     /// The table's data and its rows change in the same step: UIKit never asks
     /// for a row of the old list in the new one.
-    func reload(sources: [ASRepository]?) {
+    /// - Parameter isTyping: shows the results at once, from the best match; the
+    ///   fade used otherwise lasted longer than the time between two letters.
+    func reload(sources: [ASRepository]?, isTyping: Bool) {
         let index = sources.map(SourceAppsIndex.init(sources:)) ?? _index
+        if sources != nil { index.prepareSearch() }
         let order: SourceAppsIndex.Order
         switch sortOption {
         case .default: order = .source
@@ -170,11 +174,19 @@ extension SourceAppsTableRepresentableView { class Coordinator: NSObject, UITabl
             _sections = sections
             return
         }
-        UIView.transition(with: tableView, duration: 0.3, options: [.transitionCrossDissolve], animations: {
+        let show = {
             self._index = index
             self._sections = sections
             tableView.reloadData()
-        })
+        }
+        if isTyping {
+            UIView.performWithoutAnimation {
+                show()
+                tableView.setContentOffset(CGPoint(x: 0, y: -tableView.adjustedContentInset.top), animated: false)
+            }
+        } else {
+            UIView.transition(with: tableView, duration: 0.3, options: [.transitionCrossDissolve], animations: show)
+        }
     }
     
     /// Nil for a row that is no longer in the list.

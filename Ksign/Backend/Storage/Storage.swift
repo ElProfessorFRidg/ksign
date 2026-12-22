@@ -93,6 +93,15 @@ final class Storage: ObservableObject {
 		container.viewContext
 	}
 	
+	/// Runs `work` on the main thread, where `context` and its objects live,
+	/// and waits for it. Imports and signings run in the background: creating
+	/// objects from there, while the library list reads the same context,
+	/// crashed or corrupted it from time to time.
+	func onContext<Value>(_ work: () -> Value) -> Value {
+		if Thread.isMainThread { return work() }
+		return DispatchQueue.main.sync(execute: work)
+	}
+	
 	func saveContext() {
         DispatchQueue.main.async {
             if self.context.hasChanges {

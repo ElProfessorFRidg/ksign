@@ -104,7 +104,7 @@ jobs:
 
       - name: Check signing helpers
         run: |
-          xcrun swiftc -O -parse-as-library Ksign/Utilities/Handlers/PluginIdentifiers.swift scripts/SigningChecks.swift -o "$RUNNER_TEMP/signing-checks"
+          xcrun swiftc -O -parse-as-library Ksign/Utilities/Handlers/PluginIdentifiers.swift Ksign/Utilities/ARDecompression/AR.swift Ksign/Utilities/ARDecompression/Models/*.swift scripts/SigningChecks.swift -o "$RUNNER_TEMP/signing-checks"
           "$RUNNER_TEMP/signing-checks"
 
       - name: Check IPA extractor

@@ -19,18 +19,20 @@ extension Storage {
 		expiration: Date,
 		completion: @escaping (Error?) -> Void
 	) {
-		let generator = UIImpactFeedbackGenerator(style: .light)
+		onContext {
+			let generator = UIImpactFeedbackGenerator(style: .light)
 		
-		let new = CertificatePair(context: context)
-		new.uuid = uuid
-		new.date = Date()
-		new.password = password
-		new.ppQCheck = ppq
-		new.expiration = expiration
-		new.nickname = nickname
+			let new = CertificatePair(context: context)
+			new.uuid = uuid
+			new.date = Date()
+			new.password = password
+			new.ppQCheck = ppq
+			new.expiration = expiration
+			new.nickname = nickname
 		
-        saveContext()
-        generator.impactOccurred()
+			saveContext()
+			generator.impactOccurred()
+		}
         completion(nil)
 	}
     
@@ -88,7 +90,7 @@ extension Storage {
 	}
 	
 	func getUuidDirectory(for cert: CertificatePair) -> URL? {
-		guard let uuid = cert.uuid else {
+		guard let uuid = onContext({ cert.uuid }) else {
 			return nil
 		}
 		

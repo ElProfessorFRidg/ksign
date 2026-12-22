@@ -183,8 +183,7 @@ class TweakHandler {
 		// but it somehow works well enough,
 		// do note large lzma's are slow as hell
 		
-		let handler = AR(with: url)
-		let arFiles = try await handler.extract()
+		let arFiles = try AR(with: url).extract()
 		
 		for arFile in arFiles {
 			let outputPath = uniqueSubDir.appendingPathComponent(arFile.name)
