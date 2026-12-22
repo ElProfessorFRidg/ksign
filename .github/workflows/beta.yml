@@ -180,9 +180,16 @@ jobs:
 
           # The AltStore source, always at releases/latest/download/repo.json
           if [ "${{ steps.version.outputs.prerelease }}" != "true" ]; then
-            gh api "repos/${{ github.repository }}/releases?per_page=50" \
-              | python3 scripts/make_source.py "${{ github.repository }}" > "$RUNNER_TEMP/repo.json"
-            gh release upload "$TAG" "$RUNNER_TEMP/repo.json" --clobber
+            SOURCE="$RUNNER_TEMP/repo.json"
+            for attempt in 1 2 3 4 5 6; do
+              gh api "repos/${{ github.repository }}/releases?per_page=50" \
+                | python3 scripts/make_source.py "${{ github.repository }}" > "$SOURCE"
+              # The list can lag behind the release just made.
+              grep -q "/download/$TAG/Ksign.ipa" "$SOURCE" && break
+              [ "$attempt" = 6 ] && { echo "::error::$TAG is not in the source"; exit 1; }
+              sleep 10
+            done
+            gh release upload "$TAG" "$SOURCE" --clobber
           fi
 
       - name: Notify Discord
