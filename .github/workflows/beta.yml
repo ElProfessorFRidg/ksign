@@ -178,6 +178,13 @@ jobs:
             --target "${{ github.sha }}" \
             "${FLAGS[@]}"
 
+          # The AltStore source, always at releases/latest/download/repo.json
+          if [ "${{ steps.version.outputs.prerelease }}" != "true" ]; then
+            gh api "repos/${{ github.repository }}/releases?per_page=50" \
+              | python3 scripts/make_source.py "${{ github.repository }}" > "$RUNNER_TEMP/repo.json"
+            gh release upload "$TAG" "$RUNNER_TEMP/repo.json" --clobber
+          fi
+
       - name: Notify Discord
         env:
           DISCORD_WEBHOOK: ${{ secrets.DISCORD_WEBHOOK }}
