@@ -624,6 +624,26 @@
         }
       }
     },
+    "Crash Report" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Plantage"
+          }
+        }
+      }
+    },
+    "Crash Reports" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Plantages"
+          }
+        }
+      }
+    },
     "Do you want to download and install this file?" : {
       "localizations" : {
         "fr" : {
@@ -652,6 +672,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Télécharger à nouveau"
+          }
+        }
+      }
+    },
+    "Earlier lines are in the shared file." : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Les lignes plus anciennes sont dans le fichier partagé."
           }
         }
       }
@@ -744,6 +774,16 @@
         }
       }
     },
+    "Ksign Stopped Unexpectedly" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ksign s'est arrêté"
+          }
+        }
+      }
+    },
     "Library Reset" : {
       "localizations" : {
         "fr" : {
@@ -761,6 +801,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Plus"
+          }
+        }
+      }
+    },
+    "No saved logs" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Aucun journal enregistré"
           }
         }
       }
@@ -783,6 +833,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Préparation"
+          }
+        }
+      }
+    },
+    "Previous Session" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Session précédente"
           }
         }
       }
@@ -815,6 +875,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Supprimer les paquets gardés"
+          }
+        }
+      }
+    },
+    "Saved Logs" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Journaux enregistrés"
           }
         }
       }
@@ -862,6 +932,16 @@
         }
       }
     },
+    "The log of that session was saved." : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Le journal de cette session a été enregistré."
+          }
+        }
+      }
+    },
     "Update" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -891,6 +971,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Mises à jour"
+          }
+        }
+      }
+    },
+    "View Log" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Voir le journal"
           }
         }
       }

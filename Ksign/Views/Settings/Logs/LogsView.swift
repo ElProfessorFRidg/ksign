@@ -9,6 +9,7 @@ import SwiftUI
 
 struct LogsView: View {
 	@ObservedObject var manager: LogsManager
+	@ObservedObject private var _crashLog = CrashLog.shared
 
 	private var _lastId: LogEntry.ID? { manager.entries.last?.id }
 
@@ -18,6 +19,24 @@ struct LogsView: View {
 			ScrollViewReader { proxy in
 				ScrollView {
 					LazyVStack(alignment: .leading, spacing: 0) {
+						// Logs of a session that crashed, or of the one before.
+						if !_crashLog.crashReports.isEmpty || _crashLog.previousSession != nil {
+							NavigationLink {
+								SavedLogsView()
+							} label: {
+								Label(
+									_crashLog.crashReports.isEmpty
+										? String.localized("Previous Session")
+										: String.localized("Crash Reports") + " (\(_crashLog.crashReports.count))",
+									systemImage: _crashLog.crashReports.isEmpty ? "clock.arrow.circlepath" : "exclamationmark.triangle.fill"
+								)
+								.font(.subheadline.weight(.semibold))
+								.frame(maxWidth: .infinity, alignment: .leading)
+								.padding()
+								.background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+							}
+							.padding()
+						}
 						ForEach(manager.entries) { entry in
 							Text(entry.message)
 								.font(.system(size: 12, weight: .regular, design: .monospaced))

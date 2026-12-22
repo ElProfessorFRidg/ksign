@@ -10,8 +10,10 @@ import CoreData
 // MARK: - Class extension: Apps (Shared)
 extension Storage {
 	func getUuidDirectory(for app: AppInfoPresentable) -> URL? {
-		guard let uuid = app.uuid else { return nil }
-		return app.isSigned
+		// Also called while signing, off the main thread.
+		let (uuid, isSigned) = onContext { (app.uuid, app.isSigned) }
+		guard let uuid else { return nil }
+		return isSigned
 		? FileManager.default.signed(uuid)
 		: FileManager.default.unsigned(uuid)
 	}
@@ -47,8 +49,15 @@ struct AnyApp: Identifiable {
 	var archive: Bool = false
 	var signAndInstall: Bool = false
 	
-	var id: String {
-		base.uuid ?? UUID().uuidString
+	/// Kept from the start: an app deleted while its screen is open has no uuid
+	/// anymore, and a new id at every read presented the screen again and again.
+	let id: String
+	
+	init(base: AppInfoPresentable, archive: Bool = false, signAndInstall: Bool = false) {
+		self.base = base
+		self.archive = archive
+		self.signAndInstall = signAndInstall
+		self.id = base.uuid ?? UUID().uuidString
 	}
 }
 

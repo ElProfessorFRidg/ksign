@@ -11,6 +11,7 @@ import AltSourceKit
 // MARK: - Representable
 struct SourceAppsTableRepresentableView: UIViewRepresentable {
     var sources: [ASRepository]
+    /// Changes with the content of `sources`; read at the same time as them.
     var revision: Int = 0
     @Binding var searchText: String
     @Binding var sortOption: SourceAppsView.SortOption
@@ -46,33 +47,29 @@ struct SourceAppsTableRepresentableView: UIViewRepresentable {
     }
     
     func updateUIView(_ tableView: UITableView, context: Context) {
-        context.coordinator.uiTableView = tableView
+        let coordinator = context.coordinator
+        coordinator.uiTableView = tableView
         
-        let sourcesChanged = context.coordinator.revision != revision
-        let searchChanged = context.coordinator.searchText != searchText
-        let sortOptionChanged = context.coordinator.sortOption != sortOption
-        let sortDirectionChanged = context.coordinator.sortAscending != sortAscending
-        let filterChanged = context.coordinator.presenceFilter != presenceFilter
-            || context.coordinator.presenceRevision != presenceRevision
-        context.coordinator.presenceFilter = presenceFilter
-        context.coordinator.presenceRevision = presenceRevision
+        let sourcesChanged = coordinator.revision != revision
+        let searchChanged = coordinator.searchText != searchText
+        let changed = sourcesChanged
+            || searchChanged
+            || coordinator.sortOption != sortOption
+            || coordinator.sortAscending != sortAscending
+            || coordinator.presenceFilter != presenceFilter
+            || coordinator.presenceRevision != presenceRevision
+        guard changed else { return }
         
-        context.coordinator.revision = revision
-        context.coordinator.sources = sources
-        context.coordinator.searchText = searchText
-        context.coordinator.sortOption = sortOption
-        context.coordinator.sortAscending = sortAscending
+        coordinator.revision = revision
+        coordinator.searchText = searchText
+        coordinator.sortOption = sortOption
+        coordinator.sortAscending = sortAscending
+        coordinator.presenceFilter = presenceFilter
+        coordinator.presenceRevision = presenceRevision
         
+        coordinator.reload(sources: sourcesChanged ? sources : nil, isTyping: searchChanged)
         if sourcesChanged {
-            context.coordinator.updateNewsHeader(in: tableView, onSelectNews: onSelectNews)
-        }
-        
-        if sourcesChanged {
-            context.coordinator.reloadEntries()
-        }
-        
-        if sourcesChanged || searchChanged || sortOptionChanged || sortDirectionChanged || filterChanged {
-            context.coordinator.invalidateCache()
+            coordinator.updateNewsHeader(in: tableView, onSelectNews: onSelectNews)
         }
     }
     
@@ -89,8 +86,12 @@ struct SourceAppsTableRepresentableView: UIViewRepresentable {
 
 // MARK: - Representable Extension: Coordinator
 extension SourceAppsTableRepresentableView { class Coordinator: NSObject, UITableViewDataSource, UITableViewDelegate {
-    var sources: [ASRepository]
-    var revision: Int = -1
+    /// The apps and what is derived from them; replaced as a whole.
+    private var _index: SourceAppsIndex
+    /// What the table shows, made from `_index`.
+    private var _sections: [SourceAppsIndex.Section] = []
+    /// Nil until the first update.
+    var revision: Int?
     var searchText: String
     var sortOption: SourceAppsView.SortOption
     var sortAscending: Bool
@@ -100,7 +101,7 @@ extension SourceAppsTableRepresentableView { class Coordinator: NSObject, UITabl
     private var newsHeader: UIHostingController<SourceNewsView>?
 
     func updateNewsHeader(in tableView: UITableView, onSelectNews: @escaping (ASRepository.News) -> Void) {
-        guard sources.count == 1, let news = sources.first?.news, !news.isEmpty else {
+        guard _index.sources.count == 1, let news = _index.sources.first?.news, !news.isEmpty else {
             tableView.tableHeaderView = nil
             newsHeader = nil
             return
@@ -126,46 +127,8 @@ extension SourceAppsTableRepresentableView { class Coordinator: NSObject, UITabl
         }
         newsHeader = header
     }
-
     
-    typealias Entry = (source: ASRepository, app: ASRepository.App)
-    
-    /// 8 bytes per app instead of a 520-byte copy of the source and the app:
-    /// on a 10,885-app source each list (all, sorted, sections) was ~5.7 MB.
-    struct Ref {
-        let source: Int32
-        let app: Int32
-    }
-    
-    private var _groupedAppsByNameFirstLetter: [String: [Ref]] = [:]
-    private var _groupedAppsByDate: [String: [Ref]] = [:]
-    private var _sortedSectionTitles: [String] = []
-    
-    private var _cachedSortedApps: [Ref] = []
     weak var uiTableView: UITableView?
-    
-    // Built once per sources revision, not on every keystroke or sort change.
-    private var _entries: [Ref] = []
-    private var _nameKeys: [String]?
-    private var _dates: [Date]?
-    private var _searchBlob: [UInt8] = []
-    private var _searchStarts: [Int] = []
-    /// End of the name, then of the developer and bundle ID, for each app in the blob.
-    private var _searchNameEnds: [Int] = []
-    private var _searchIDEnds: [Int] = []
-    private var _searchIndexValid = false
-    
-    /// Also true for an empty result (a filter with no match), so it is not
-    /// recomputed on every table callback.
-    private var _sortedAppsValid = false
-    private var _sortedApps: [Ref] {
-        if _sortedAppsValid {
-            return _cachedSortedApps
-        }
-        _cachedSortedApps = _calculateSortedApps()
-        _sortedAppsValid = true
-        return _cachedSortedApps
-    }
     
     init(
         sources: [ASRepository],
@@ -174,287 +137,80 @@ extension SourceAppsTableRepresentableView { class Coordinator: NSObject, UITabl
         sortAscending: Bool,
         onSelect: @escaping (SourceAppsView.SourceAppRoute) -> Void
     ) {
-        self.sources = sources
+        self._index = SourceAppsIndex(sources: sources)
         self.searchText = searchText
         self.sortOption = sortOption
         self.sortAscending = sortAscending
         self.onSelect = onSelect
         super.init()
-        reloadEntries()
-        
-        if sortOption != .default {
-            invalidateCache()
-        }
     }
     
-    /// Call when `sources` changes.
-    func reloadEntries() {
-        var refs: [Ref] = []
-        refs.reserveCapacity(sources.reduce(0) { $0 + $1.apps.count })
-        for (sourceIndex, source) in sources.enumerated() {
-            for appIndex in source.apps.indices {
-                refs.append(Ref(source: Int32(sourceIndex), app: Int32(appIndex)))
-            }
-        }
-        _entries = refs
-        _nameKeys = nil
-        _dates = nil
-        _searchBlob = []
-        _searchStarts = []
-        _searchNameEnds = []
-        _searchIDEnds = []
-        _searchIndexValid = false
-    }
-    
-    private static func _fold(_ string: String) -> String {
-        string.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: nil)
-    }
-    
-    /// Case- and accent-insensitive keys, compared bytewise: same order as the
-    /// localized comparison for app names, about 15x faster on 10,000 apps.
-    private var _sortKeys: [String] {
-        if let keys = _nameKeys { return keys }
-        var keys: [String] = []
-        keys.reserveCapacity(_entries.count)
-        _forEachApp { keys.append(Self._fold(($0.name ?? "").trimmingCharacters(in: .whitespacesAndNewlines))) }
-        _nameKeys = keys
-        return keys
-    }
-    
-    private var _appDates: [Date] {
-        if let dates = _dates { return dates }
-        var dates: [Date] = []
-        dates.reserveCapacity(_entries.count)
-        _forEachApp { dates.append($0.currentDate?.date ?? .distantPast) }
-        _dates = dates
-        return dates
-    }
-    
-    /// Every searchable field of every app, folded once into one byte buffer.
-    /// A keystroke is then a `memmem` scan (about 300x faster than calling
-    /// `localizedCaseInsensitiveContains` on four fields of every app).
-    private func _buildSearchIndex() {
-        var blob: [UInt8] = []
-        var starts: [Int] = []
-        var nameEnds: [Int] = []
-        var idEnds: [Int] = []
-        starts.reserveCapacity(_entries.count)
-        nameEnds.reserveCapacity(_entries.count)
-        idEnds.reserveCapacity(_entries.count)
-        func append(_ field: String?) {
-            guard let field, !field.isEmpty else { return }
-            blob.append(contentsOf: Self._fold(field).utf8)
-            blob.append(0)
-        }
-        // Name first, then developer and bundle ID, then the texts: the first
-        // match of an app tells how relevant it is.
-        _forEachApp { app in
-            starts.append(blob.count)
-            append(app.name)
-            nameEnds.append(blob.count)
-            append(app.developer)
-            append(app.id)
-            idEnds.append(blob.count)
-            append(app.subtitle)
-            append(app.description)
-            append(app.localizedDescription)
-            blob.append(0)
-        }
-        _searchBlob = blob
-        _searchStarts = starts
-        _searchNameEnds = nameEnds
-        _searchIDEnds = idEnds
-        _searchIndexValid = true
-    }
-    
-    /// Matching apps in `_entries` order, with how well each matched:
-    /// 0 name starts with the text, 1 a word of the name does, 2 the name
-    /// contains it, 3 developer or bundle ID, 4 subtitle or description.
-    private func _matchingIndices() -> (indices: [Int], ranks: [UInt8]) {
-        let needle = Array(Self._fold(searchText.trimmingCharacters(in: .whitespacesAndNewlines)).utf8)
-        guard !needle.isEmpty else { return (Array(_entries.indices), []) }
-        if !_searchIndexValid { _buildSearchIndex() }
-        
-        let starts = _searchStarts
-        let nameEnds = _searchNameEnds
-        let idEnds = _searchIDEnds
-        var hits: [Int] = []
-        var ranks: [UInt8] = []
-        _searchBlob.withUnsafeBufferPointer { haystack in
-            needle.withUnsafeBufferPointer { pattern in
-                guard let base = haystack.baseAddress, let patternBase = pattern.baseAddress else { return }
-                @inline(__always) func isWordByte(_ byte: UInt8) -> Bool {
-                    // Letters, digits and any non-ASCII byte (part of a letter).
-                    byte >= 0x80 || (byte >= 0x30 && byte <= 0x39) || (byte >= 0x61 && byte <= 0x7A)
-                }
-                var position = 0
-                var entry = 0
-                while position < haystack.count,
-                      let found = memmem(base + position, haystack.count - position, patternBase, pattern.count) {
-                    var offset = UnsafeRawPointer(base).distance(to: UnsafeRawPointer(found))
-                    while entry + 1 < starts.count, starts[entry + 1] <= offset { entry += 1 }
-                    let start = starts[entry]
-                    let rank: UInt8
-                    if offset >= idEnds[entry] {
-                        rank = 4
-                    } else if offset >= nameEnds[entry] {
-                        rank = 3
-                    } else if offset == start {
-                        rank = 0
-                    } else {
-                        // Look for a later match at the start of a word of the name.
-                        let nameEnd = nameEnds[entry]
-                        var wordStart = !isWordByte(base[offset - 1])
-                        while !wordStart, offset + 1 + pattern.count <= nameEnd,
-                              let next = memmem(base + offset + 1, nameEnd - offset - 1, patternBase, pattern.count) {
-                            offset = UnsafeRawPointer(base).distance(to: UnsafeRawPointer(next))
-                            wordStart = !isWordByte(base[offset - 1])
-                        }
-                        rank = wordStart ? 1 : 2
-                    }
-                    hits.append(entry)
-                    ranks.append(rank)
-                    // Skip to the next app: one hit per app is enough.
-                    position = entry + 1 < starts.count ? starts[entry + 1] : haystack.count
-                }
-            }
-        }
-        return (hits, ranks)
-    }
-    
-    /// Visits every app in `_entries` order without copying the arrays.
-    @inline(__always)
-    private func _forEachApp(_ body: (ASRepository.App) -> Void) {
-        for source in sources {
-            for app in source.apps { body(app) }
-        }
-    }
-    
-    private func _entry(_ ref: Ref) -> Entry {
-        let source = sources[Int(ref.source)]
-        return (source, source.apps[Int(ref.app)])
-    }
-    
-    private func _entry(at indexPath: IndexPath) -> Entry {
-        let ref: Ref
+    /// Computes the list again, from new `sources` if given, and shows it.
+    /// The table's data and its rows change in the same step: UIKit never asks
+    /// for a row of the old list in the new one.
+    /// - Parameter isTyping: shows the results at once, from the best match; the
+    ///   fade used otherwise lasted longer than the time between two letters.
+    func reload(sources: [ASRepository]?, isTyping: Bool) {
+        let index = sources.map(SourceAppsIndex.init(sources:)) ?? _index
+        if sources != nil { index.prepareSearch() }
+        let order: SourceAppsIndex.Order
         switch sortOption {
-        case .default: ref = _sortedApps[indexPath.row]
-        case .name: ref = _groupedAppsByNameFirstLetter[_sortedSectionTitles[indexPath.section]]?[indexPath.row] ?? _sortedApps[indexPath.row]
-        case .date: ref = _groupedAppsByDate[_sortedSectionTitles[indexPath.section]]?[indexPath.row] ?? _sortedApps[indexPath.row]
+        case .default: order = .source
+        case .name: order = .name
+        case .date: order = .date
         }
-        return _entry(ref)
-    }
-    
-    private func _calculateSortedApps() -> [Ref] {
-        var (matched, ranks) = _matchingIndices()
-        if presenceFilter != .all {
-            // Installed / Updates / Not downloaded: from what is already known,
-            // no lookup per app.
-            let store = AppPresenceStore.shared
-            var keptRanks: [UInt8] = []
-            var kept: [Int] = []
-            for (position, index) in matched.enumerated() where store.matches(presenceFilter, _entry(_entries[index]).app) {
-                kept.append(index)
-                if !ranks.isEmpty { keptRanks.append(ranks[position]) }
-            }
-            matched = kept
-            ranks = keptRanks
-        }
+        // Installed / Updates / Not downloaded: from what is already known,
+        // no lookup per app.
+        let filter = presenceFilter
+        let sections = index.sections(
+            search: searchText,
+            order: order,
+            ascending: sortAscending,
+            filter: filter == .all ? nil : { AppPresenceStore.shared.matches(filter, $0) }
+        )
         
-        switch sortOption {
-        case .default:
-            _groupedAppsByDate = [:]
-            _groupedAppsByNameFirstLetter = [:]
-            _sortedSectionTitles = []
-            let ordered = sortAscending ? matched : matched.reversed()
-            guard !ranks.isEmpty else { return ordered.map { _entries[$0] } }
-            // Best matches first (name before description), source order kept
-            // inside each group: a stable counting sort, linear in the hits.
-            let orderedRanks = sortAscending ? ranks : ranks.reversed()
-            var buckets = [[Ref]](repeating: [], count: 5)
-            for (index, rank) in zip(ordered, orderedRanks) {
-                buckets[Int(rank)].append(_entries[index])
+        guard let tableView = uiTableView else {
+            _index = index
+            _sections = sections
+            return
+        }
+        let show = {
+            self._index = index
+            self._sections = sections
+            tableView.reloadData()
+        }
+        if isTyping {
+            UIView.performWithoutAnimation {
+                show()
+                tableView.setContentOffset(CGPoint(x: 0, y: -tableView.adjustedContentInset.top), animated: false)
             }
-            return Array(buckets.joined())
-        case .date:
-            let dates = _appDates
-            let order = matched.sorted { sortAscending ? dates[$0] < dates[$1] : dates[$0] > dates[$1] }
-            
-            let formatter = DateFormatter()
-            formatter.dateFormat = "MMMM d, yyyy"
-            
-            // Sorted by date, so each day is one run: compute its start and title
-            // once per day instead of once per app.
-            var grouped: [String: [Ref]] = [:]
-            var titles: [String] = []
-            var dayStart = Date.distantFuture
-            var dayEnd = Date.distantPast
-            var title = ""
-            for index in order {
-                let date = dates[index]
-                if !(date >= dayStart && date < dayEnd) {
-                    dayStart = date.stripTime()
-                    dayEnd = Calendar.current.date(byAdding: .day, value: 1, to: dayStart) ?? dayStart
-                    title = formatter.string(from: dayStart)
-                    if grouped[title] == nil { titles.append(title) }
-                }
-                grouped[title, default: []].append(_entries[index])
-            }
-            
-            _groupedAppsByDate = grouped
-            // Sections run opposite to the apps inside them, as before.
-            _sortedSectionTitles = titles.reversed()
-            return order.map { _entries[$0] }
-        case .name:
-            let keys = _sortKeys
-            let order = matched.sorted { sortAscending ? keys[$0] < keys[$1] : keys[$0] > keys[$1] }
-            var grouped: [String: [Ref]] = [:]
-            for index in order {
-                // Folded keys are lowercase: a-z become sections A-Z, the rest "#".
-                let first = keys[index].utf8.first ?? 0
-                let title = (97...122).contains(first) ? String(UnicodeScalar(first - 32)) : "#"
-                grouped[title, default: []].append(_entries[index])
-            }
-            _groupedAppsByNameFirstLetter = grouped
-            _sortedSectionTitles = grouped.keys.sorted(by: {
-                if $0 == "#" { return false }
-                if $1 == "#" { return true }
-                return sortAscending ? $0 < $1 : $0 > $1
-            })
-            return order.map { _entries[$0] }
+        } else {
+            UIView.transition(with: tableView, duration: 0.3, options: [.transitionCrossDissolve], animations: show)
         }
     }
     
-    func invalidateCache() {
-        _cachedSortedApps = _calculateSortedApps()
-        _sortedAppsValid = true
-        if let tableView = uiTableView {
-            UIView.transition(with: tableView, duration: 0.3, options: [.transitionCrossDissolve], animations: {
-                tableView.reloadData()
-            })
-        }
+    /// Nil for a row that is no longer in the list.
+    private func _entry(at indexPath: IndexPath) -> SourceAppsIndex.Entry? {
+        guard
+            _sections.indices.contains(indexPath.section),
+            _sections[indexPath.section].refs.indices.contains(indexPath.row)
+        else { return nil }
+        return _index.entry(_sections[indexPath.section].refs[indexPath.row])
     }
     
     // MARK: TableView
     
     func numberOfSections(in tableView: UITableView) -> Int {
-        switch sortOption {
-        case .default: 1
-        case .name, .date: _sortedSectionTitles.count
-        }
+        _sections.count
     }
     
     func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
-        switch sortOption {
-        case .default: _sortedApps.count
-        case .name: _groupedAppsByNameFirstLetter[_sortedSectionTitles[section]]?.count ?? 0
-        case .date: _groupedAppsByDate[_sortedSectionTitles[section]]?.count ?? 0
-        }
+        _sections[section].refs.count
     }
     
     func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
         let cell = tableView.dequeueReusableCell(withIdentifier: "AppCell", for: indexPath)
-        let entry = _entry(at: indexPath)
+        guard let entry = _entry(at: indexPath) else { return cell }
 
         cell.contentConfiguration = UIHostingConfiguration {
             SourceAppsCellView(source: entry.source, app: entry.app)
@@ -466,7 +222,7 @@ extension SourceAppsTableRepresentableView { class Coordinator: NSObject, UITabl
         if #available(iOS 17, *) {
             tableView.deselectRow(at: indexPath, animated: true)
             
-            let entry = _entry(at: indexPath)
+            guard let entry = _entry(at: indexPath) else { return }
             
             onSelect(SourceAppsView.SourceAppRoute(source: entry.source, app: entry.app))
         }
@@ -474,12 +230,8 @@ extension SourceAppsTableRepresentableView { class Coordinator: NSObject, UITabl
     
     func tableView(_ tableView: UITableView, viewForHeaderInSection section: Int) -> UIView? {
         let headerView = tableView.dequeueReusableHeaderFooterView(withIdentifier: "SectionHeader")
-        let title: String
-        
-        switch sortOption {
-        case .default: title = .localized("%lld Apps", arguments: _sortedApps.count)
-        case .name, .date: title = _sortedSectionTitles[section]
-        }
+        let title = _sections[section].title
+            ?? .localized("%lld Apps", arguments: _sections[section].refs.count)
         
         headerView?.contentConfiguration = UIHostingConfiguration {
             HStack {
@@ -494,15 +246,15 @@ extension SourceAppsTableRepresentableView { class Coordinator: NSObject, UITabl
     }
     
     func sectionIndexTitles(for tableView: UITableView) -> [String]? {
-        sortOption == .name ? _sortedSectionTitles : nil
+        sortOption == .name ? _sections.compactMap(\.title) : nil
     }
     
     func tableView(_ tableView: UITableView, sectionForSectionIndexTitle title: String, at index: Int) -> Int {
-        _sortedSectionTitles.firstIndex(of: title) ?? 0
+        _sections.firstIndex { $0.title == title } ?? 0
     }
     
     func tableView(_ tableView: UITableView, contextMenuConfigurationForRowAt indexPath: IndexPath, point: CGPoint) -> UIContextMenuConfiguration? {
-        let entry = _entry(at: indexPath)
+        guard let entry = _entry(at: indexPath) else { return nil }
         
         return UIContextMenuConfiguration(
             identifier: nil,

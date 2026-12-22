@@ -100,7 +100,10 @@ class DownloadManager: NSObject, ObservableObject {
         configuration.allowsConstrainedNetworkAccess = true
         configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
         configuration.urlCache = nil
-        _session = URLSession(configuration: configuration, delegate: self, delegateQueue: nil)
+        // On the main thread, like everything that changes `downloads`: the
+        // delegate looked downloads up from a network thread while the list
+        // was being changed.
+        _session = URLSession(configuration: configuration, delegate: self, delegateQueue: .main)
     }
     
     func startDownload(
@@ -313,7 +316,13 @@ extension DownloadManager: URLSessionDownloadDelegate {
 				}
 			}
 		} catch {
+			// Nothing will import it: it stayed in the list as in progress.
 			print("Error handling downloaded file: \(error.localizedDescription)")
+			if let index = getDownloadIndex(by: download.id) {
+				downloads.remove(at: index)
+				_finishBackgroundWork(for: download.id, success: false)
+			}
+			UIAlertController.showAlertWithOk(title: .localized("Error"), message: error.localizedDescription)
 		}
 	}
     

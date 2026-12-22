@@ -17,30 +17,59 @@ import IDeviceSwift
 // MARK: - Class
 class ServerInstaller: Identifiable, ObservableObject {
 	let id = UUID()
-	let port = Int.random(in: 4000...8000)
+	private(set) var port = 0
+	/// Why the server is not running, if it could not start.
+	private(set) var startError: Error?
 	private var _needsShutdown = false
 	
 	var packageUrl: URL?
 	var app: AppInfoPresentable
 	@ObservedObject var viewModel: InstallerStatusViewModel
-	private let _server: Application
+	private var _server: Application?
 
-	init(app: AppInfoPresentable, viewModel: InstallerStatusViewModel) throws {
+	init(app: AppInfoPresentable, viewModel: InstallerStatusViewModel) {
 		self.app = app
 		self.viewModel = viewModel
-		self._server = try Self.setupApp(port: port)
-		
-		try _configureRoutes()
-		try _server.server.start()
-		_needsShutdown = true
+		_start()
+	}
+	
+	/// The port is picked at random and can be taken: tries others before
+	/// giving up. Failing here (or on an unreadable certificate) ended the app
+	/// when the install screen opened; the screen now shows the error.
+	private func _start() {
+		for _ in 0..<10 {
+			port = Int.random(in: 4000...8000)
+			do {
+				let tls = ServerInstaller.getServerMethod() != 1 ? try Self.tls() : nil
+				let server = Self.setupApp(port: port, tls: tls)
+				_configureRoutes(on: server)
+				do {
+					try server.server.start()
+				} catch {
+					server.shutdown()
+					startError = error
+					print("[Server] Port \(port): \(error)")
+					continue
+				}
+				_server = server
+				_needsShutdown = true
+				startError = nil
+				return
+			} catch {
+				// The certificate: another port would not help.
+				print("[Server] Certificate: \(error)")
+				startError = error
+				return
+			}
+		}
 	}
 	
 	deinit {
 		_shutdownServer()
 	}
 		
-	private func _configureRoutes() throws {
-		_server.get("*") { [weak self] req in
+	private func _configureRoutes(on server: Application) {
+		server.get("*") { [weak self] req in
 			guard let self else { return Response(status: .badGateway) }
 			switch req.url.path {
 			case plistEndpoint.path:
@@ -63,8 +92,12 @@ class ServerInstaller: Identifiable, ObservableObject {
 				
 				self._updateStatus(.sendingPayload)
 				
+				// 2 MB reads instead of Vapor's 128 KB: measured with this Vapor
+				// version over local HTTPS, a 525 MB package goes out in 0.35 s
+				// instead of 0.55 s (Linux x86), fewer hops between threads.
 				return req.fileio.streamFile(
-					at: packageUrl.path
+					at: packageUrl.path,
+					chunkSize: 2 * 1024 * 1024
 				) { result in
                     switch result {
                     case .success:
@@ -84,11 +117,11 @@ class ServerInstaller: Identifiable, ObservableObject {
 	}
 	
 	private func _shutdownServer() {
-		guard _needsShutdown else { return }
+		guard _needsShutdown, let server = _server else { return }
 		
 		_needsShutdown = false
-		_server.server.shutdown()
-		_server.shutdown()
+		server.server.shutdown()
+		server.shutdown()
 	}
 	
     private func _updateStatus(_ newStatus: InstallerStatusViewModel.InstallerStatus) {

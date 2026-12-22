@@ -104,7 +104,7 @@ jobs:
 
       - name: Check signing helpers
         run: |
-          xcrun swiftc -O -parse-as-library Ksign/Utilities/Handlers/PluginIdentifiers.swift scripts/SigningChecks.swift -o "$RUNNER_TEMP/signing-checks"
+          xcrun swiftc -O -parse-as-library Ksign/Utilities/Handlers/PluginIdentifiers.swift Ksign/Utilities/ARDecompression/AR.swift Ksign/Utilities/ARDecompression/Models/*.swift scripts/SigningChecks.swift -o "$RUNNER_TEMP/signing-checks"
           "$RUNNER_TEMP/signing-checks"
 
       - name: Check IPA extractor
@@ -121,6 +121,18 @@ jobs:
           trap "kill $! 2>/dev/null" EXIT
           sleep 1
           "$RUNNER_TEMP/download-checks" "$RUNNER_TEMP/download.bin" http://127.0.0.1:8765
+
+      - name: Check file cloning
+        run: |
+          xcrun swiftc -O -parse-as-library Ksign/Utilities/Packaging/FileClone.swift scripts/CloneChecks.swift -o "$RUNNER_TEMP/clone-checks"
+          "$RUNNER_TEMP/clone-checks"
+
+      - name: Check crash log
+        run: |
+          P=Ksign/Utilities/CrashLog
+          xcrun clang -O1 -Wall -Wextra -Werror -std=gnu11 -I$P scripts/crashlog_check.c $P/KSCrashLog.c -o "$RUNNER_TEMP/crashlog-check"
+          python3 scripts/crashlog_checks.py "$RUNNER_TEMP/crashlog-check"
+          python3 scripts/check_zsign_calls.py
 
       - name: Check license files
         run: |
@@ -165,6 +177,20 @@ jobs:
             --notes-file release_notes.md \
             --target "${{ github.sha }}" \
             "${FLAGS[@]}"
+
+          # The AltStore source, always at releases/latest/download/repo.json
+          if [ "${{ steps.version.outputs.prerelease }}" != "true" ]; then
+            SOURCE="$RUNNER_TEMP/repo.json"
+            for attempt in 1 2 3 4 5 6; do
+              gh api "repos/${{ github.repository }}/releases?per_page=50" \
+                | python3 scripts/make_source.py "${{ github.repository }}" > "$SOURCE"
+              # The list can lag behind the release just made.
+              grep -q "/download/$TAG/Ksign.ipa" "$SOURCE" && break
+              [ "$attempt" = 6 ] && { echo "::error::$TAG is not in the source"; exit 1; }
+              sleep 10
+            done
+            gh release upload "$TAG" "$SOURCE" --clobber
+          fi
 
       - name: Notify Discord
         env:

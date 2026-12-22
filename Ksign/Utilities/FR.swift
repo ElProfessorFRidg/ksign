@@ -33,7 +33,9 @@ enum FR {
 					completion(nil)
 				}
 			} catch {
-				try await handler.clean()
+				// `try?`: a failed clean-up must not swallow the answer, the
+				// import would stay in progress forever.
+				try? await handler.clean()
 				await MainActor.run {
 					completion(error)
 				}
@@ -62,7 +64,7 @@ enum FR {
 				// Package it now, in the background: when the user taps Install
 				// (or Sign & Install continues), the .ipa is ready or in progress.
 				if let appUrl = handler.signedAppURL {
-					await PackagingQueue.shared.prepare(appUrl, level: ArchiveHandler.getCompressionLevel())
+					await PackagingQueue.shared.prepare(appUrl, level: ArchiveHandler.installLevel)
 				}
 				
 				await MainActor.run {

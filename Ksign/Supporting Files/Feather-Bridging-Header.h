@@ -4,3 +4,5 @@
 #include "MachOUtils.h"
 #include "KSCRC32.h"
 #include "KSUnzip.h"
+#include "KSCrashLog.h"
+#include "KSFind.h"

@@ -467,12 +467,10 @@ class PlistEditorViewModel: ObservableObject {
     }
     
     private func _updateNestedArray(_ array: inout [Any], keyPath: [String], value: Any) {
-        guard !keyPath.isEmpty, let index = Int(keyPath[0]) else { return }
+        guard !keyPath.isEmpty, let index = Int(keyPath[0]), array.indices.contains(index) else { return }
         
         if keyPath.count == 1 {
-            if index < array.count {
-                array[index] = value
-            }
+            array[index] = value
         } else {
             let remainingPath = Array(keyPath.dropFirst())
             

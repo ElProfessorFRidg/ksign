@@ -17,19 +17,18 @@ import SystemConfiguration.CaptiveNetwork
 extension ServerInstaller {
 	// MARK: Setup
 	private static let env: Environment = {
-		var env = try! Environment.detect()
-		try! LoggingSystem.bootstrap(from: &env)
+		// Reads the launch arguments: unexpected ones are not worth a crash.
+		var env = (try? Environment.detect()) ?? .production
+		try? LoggingSystem.bootstrap(from: &env)
 		return env
 	}()
 	
-	static func setupApp(port: Int) throws -> Application {
+	static func setupApp(port: Int, tls: TLSConfiguration?) -> Application {
 		let app = Application(env)
 		app.threadPool = .init(numberOfThreads: 1)
 		
-		if ServerInstaller.getServerMethod() != 1 {
-			if let tls = try Self.tls() {
-				app.http.server.configuration.tlsConfiguration = tls
-			}
+		if let tls {
+			app.http.server.configuration.tlsConfiguration = tls
 		}
 		
 		app.http.server.configuration.hostname = Self.sni
@@ -113,9 +112,9 @@ extension ServerInstaller {
 			var ptr = ifaddr
 			while ptr != nil {
 				let interface = ptr!.pointee
-				let addrFamily = interface.ifa_addr.pointee.sa_family
 				
-				if addrFamily == UInt8(AF_INET) {
+				// Some interfaces (VPN, being removed) have no address.
+				if let socketAddress = interface.ifa_addr, socketAddress.pointee.sa_family == UInt8(AF_INET) {
 					
 					let name = String(cString: interface.ifa_name)
 					if name == "en0" || name == "pdp_ip0" {

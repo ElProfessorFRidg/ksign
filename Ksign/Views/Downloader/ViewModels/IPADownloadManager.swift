@@ -31,9 +31,12 @@ class IPADownloadManager: NSObject, ObservableObject {
     private func setupURLSession() {
         let config = URLSessionConfiguration.default
         config.timeoutIntervalForRequest = 30
-        config.timeoutIntervalForResource = 300 // 5 minutes
+        // For the whole file: 5 minutes cut large apps on a slow connection.
+        config.timeoutIntervalForResource = 24 * 3600
         config.waitsForConnectivity = true
-        urlSession = URLSession(configuration: config, delegate: self, delegateQueue: nil)
+        // On the main thread, like the changes to `downloadItems` and
+        // `activeDownloads` made by the views.
+        urlSession = URLSession(configuration: config, delegate: self, delegateQueue: .main)
     }
 
     func isIPAFile(_ url: URL) -> Bool {
@@ -99,9 +102,7 @@ class IPADownloadManager: NSObject, ObservableObject {
             bytesDownloaded: 0
         )
         
-        DispatchQueue.main.async {
-            self.downloadItems.insert(item, at: 0)
-        }
+        downloadItems.insert(item, at: 0)
         
         let task = urlSession.downloadTask(with: url)
         
@@ -183,69 +184,49 @@ class IPADownloadManager: NSObject, ObservableObject {
     // MARK: - URLSessionDownloadDelegate
 
 extension IPADownloadManager: URLSessionDownloadDelegate {
+    /// Where the task's item is now: the list can have changed since the task
+    /// started, so a position is never kept.
+    private func _index(of task: URLSessionTask) -> Int? {
+        guard let id = activeDownloads[task.taskIdentifier] else { return nil }
+        return downloadItems.firstIndex { $0.id.uuidString == id }
+    }
+
     func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didFinishDownloadingTo location: URL) {
+        guard let index = _index(of: downloadTask) else { return }
+        activeDownloads.removeValue(forKey: downloadTask.taskIdentifier)
         let fileManager = FileManager.default
-        guard let downloadItemId = activeDownloads[downloadTask.taskIdentifier],
-              let index = downloadItems.firstIndex(where: { $0.id.uuidString == downloadItemId }) else { return }
-        
-        let item = downloadItems[index]
+        let path = downloadItems[index].localPath
         
         do {
-            if fileManager.fileExists(atPath: item.localPath.path) {
-                try fileManager.removeItem(at: item.localPath)
+            if fileManager.fileExists(atPath: path.path) {
+                try fileManager.removeItem(at: path)
             }
-            try fileManager.moveItem(at: location, to: item.localPath)
+            try fileManager.moveItem(at: location, to: path)
             
-            DispatchQueue.main.async { [weak self] in
-                guard let self = self else { return }
-                
-                var updatedItem = item
-                updatedItem.isFinished = true
-                updatedItem.progress = 1.0
-                if let fileSize = try? FileManager.default.attributesOfItem(atPath: item.localPath.path)[.size] as? Int64 {
-                    updatedItem.totalBytes = fileSize
-                    updatedItem.bytesDownloaded = fileSize
-                }
-                
-                if index < self.downloadItems.count {
-                    self.downloadItems[index] = updatedItem
-                }
-                self.activeDownloads.removeValue(forKey: downloadTask.taskIdentifier)
+            downloadItems[index].isFinished = true
+            downloadItems[index].progress = 1.0
+            if let fileSize = try? fileManager.attributesOfItem(atPath: path.path)[.size] as? Int64 {
+                downloadItems[index].totalBytes = fileSize
+                downloadItems[index].bytesDownloaded = fileSize
             }
         } catch {
             print("Error saving downloaded file: \(error)")
-            DispatchQueue.main.async { [weak self] in
-                self?.downloadItems.remove(at: index)
-                self?.activeDownloads.removeValue(forKey: downloadTask.taskIdentifier)
-            }
+            downloadItems.remove(at: index)
         }
     }
     
     func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didWriteData bytesWritten: Int64, totalBytesWritten: Int64, totalBytesExpectedToWrite: Int64) {
-        guard let downloadItemId = activeDownloads[downloadTask.taskIdentifier],
-              let index = downloadItems.firstIndex(where: { $0.id.uuidString == downloadItemId }) else { return }
-        
-        let progress = totalBytesExpectedToWrite > 0 ? Double(totalBytesWritten) / Double(totalBytesExpectedToWrite) : 0
-        
-        DispatchQueue.main.async { [weak self] in
-            guard let self = self, index < self.downloadItems.count else { return }
-            var item = self.downloadItems[index]
-            item.progress = progress
-            item.bytesDownloaded = totalBytesWritten
-            item.totalBytes = totalBytesExpectedToWrite
-            self.downloadItems[index] = item
-        }
+        guard let index = _index(of: downloadTask) else { return }
+        var item = downloadItems[index]
+        item.progress = totalBytesExpectedToWrite > 0 ? Double(totalBytesWritten) / Double(totalBytesExpectedToWrite) : 0
+        item.bytesDownloaded = totalBytesWritten
+        item.totalBytes = max(totalBytesExpectedToWrite, 0)
+        downloadItems[index] = item
     }
     
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
-        if let error = error {
-            guard let downloadItemId = activeDownloads[task.taskIdentifier],
-                  let index = downloadItems.firstIndex(where: { $0.id.uuidString == downloadItemId }) else { return }
-            
-            DispatchQueue.main.async { [weak self] in
-                self?.downloadItems.remove(at: index)
-                self?.activeDownloads.removeValue(forKey: task.taskIdentifier)
-            }
+        if error != nil, let index = _index(of: task) {
+            downloadItems.remove(at: index)
         }
         activeDownloads.removeValue(forKey: task.taskIdentifier)
     }

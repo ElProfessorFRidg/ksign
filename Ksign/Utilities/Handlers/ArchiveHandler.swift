@@ -37,19 +37,22 @@ final class ArchiveHandler: NSObject {
 	/// exporting it again reuses that copy as long as no file of the app changed.
 	/// If the app is already being packaged (in the background after signing),
 	/// this waits for that job instead of packaging it twice.
-	func archive() async throws -> URL {
+	/// - Parameter forSharing: an exported .ipa uses the compression level from
+	///   Settings; one for installing is never compressed (see `installLevel`).
+	func archive(forSharing: Bool = false) async throws -> URL {
 		guard let appUrl = _appUrl else {
 			throw SigningFileHandlerError.appNotFound
 		}
 		let job = await PackagingQueue.shared.job(
 			for: appUrl,
-			level: Self.getCompressionLevel(),
+			level: forSharing ? Self.getCompressionLevel() : Self.installLevel,
 			// .background is throttled for CPU and disk by iOS, while the user
 			// watches the progress bar.
 			priority: .userInitiated
 		)
 		let viewModel = self.viewModel
-		let name = _app.name ?? appUrl.deletingPathExtension().lastPathComponent
+		let app = _app
+		let name = Storage.shared.onContext { app.name } ?? appUrl.deletingPathExtension().lastPathComponent
 		let watcher = Task { @MainActor in
 			let start = Date()
 			let taskID = "package_\(appUrl.path.md5)"
@@ -106,7 +109,7 @@ final class ArchiveHandler: NSObject {
 			// Compressed packages still go through Zip's deflate.
 			let payloadUrl = workDir.appendingPathComponent("Payload")
 			try fileManager.createDirectoryIfNeeded(at: payloadUrl)
-			try fileManager.copyItem(at: appUrl, to: payloadUrl.appendingPathComponent(appUrl.lastPathComponent))
+			try fileManager.cloneItem(at: appUrl, to: payloadUrl.appendingPathComponent(appUrl.lastPathComponent))
 			let zipUrl = workDir.appendingPathComponent("Archive.zip")
 			try Zip.zipFiles(
 				paths: [payloadUrl],
@@ -124,12 +127,17 @@ final class ArchiveHandler: NSObject {
 	}
 	
 	func moveToArchive(_ package: URL, shouldOpen: Bool = false) async throws -> URL? {
-		let appendingString = "\(_app.name!)_\(_app.version!)_\(Int(Date().timeIntervalSince1970)).ipa"
-		let dest = _fileManager.archives.appendingPathComponent(appendingString)
+		let app = _app
+		let (name, version) = Storage.shared.onContext { (app.name ?? "App", app.version ?? "0") }
+		// A slash in the name would make it a folder that does not exist.
+		let fileName = "\(name)_\(version)_\(Int(Date().timeIntervalSince1970)).ipa"
+			.replacingOccurrences(of: "/", with: "-")
+			.replacingOccurrences(of: ":", with: "-")
+		let dest = _fileManager.archives.appendingPathComponent(fileName)
 		
 		// The package is kept for later installs: copy it (a clone on APFS,
 		// instant and without using more space) instead of moving it.
-		try? _fileManager.copyItem(
+		try _fileManager.cloneItem(
 			at: package,
 			to: dest
 		)
@@ -142,6 +150,12 @@ final class ArchiveHandler: NSObject {
 		
 		return dest
 	}
+	
+	/// Packages for installing are stored, not compressed: iOS extracts the
+	/// .ipa while it receives it ("Sending Payload"), on one core, and
+	/// inflating deflated files there is slower than reading a bigger file
+	/// from this device. Packaging stored is also the fast path (IPAPacker).
+	nonisolated static let installLevel = 0
 	
 	nonisolated static func getCompressionLevel() -> Int {
 		UserDefaults.standard.integer(forKey: "Feather.compressionLevel")

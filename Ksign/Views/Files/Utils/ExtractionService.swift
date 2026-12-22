@@ -82,7 +82,7 @@ class ExtractionService {
                 progressCallback?(0.2)
                 
                 let appInPayloadPath = payloadDir.appendingPathComponent(file.name)
-                try FileManager.default.copyItem(at: file.url, to: appInPayloadPath)
+                try FileManager.default.cloneItem(at: file.url, to: appInPayloadPath)
                 
                 progressCallback?(0.4)
 
@@ -218,8 +218,10 @@ class ExtractionService {
     
     private static func extractTarEntries(_ entries: [TarEntry], to destinationURL: URL) throws {
         for entry in entries {
-            let entryPath = entry.info.name
-            let fullPath = destinationURL.appendingPathComponent(entryPath)
+            guard let fullPath = destinationURL.appendingArchivePath(entry.info.name) else {
+                print("Skipped, outside the archive: \(entry.info.name)")
+                continue
+            }
             
             if entry.info.type == .directory {
                 try FileManager.default.createDirectory(at: fullPath, withIntermediateDirectories: true)

@@ -7,66 +7,87 @@
 
 import Foundation
 
-class AR: NSObject {
-	private var _data: Data
+/// Reads the members of an `ar` archive (a .deb tweak). The file comes from
+/// anywhere: anything unexpected in it is an error, never a crash. Checked by
+/// scripts/SigningChecks.swift.
+final class AR {
+	private static let _headerSize = 60
+	private let _data: Data
 	
-	init(with url: URL) {
-		self._data = try! Data(contentsOf: url)
-		super.init()
+	init(with url: URL) throws {
+		_data = try Data(contentsOf: url)
 	}
 	
-	func extract() async throws -> [ARFileModel] {
-		if [UInt8](_data.subdata(in: Range(0...7))) != [0x21, 0x3c, 0x61, 0x72, 0x63, 0x68, 0x3e, 0x0a] {
+	init(data: Data) {
+		_data = data
+	}
+	
+	func extract() throws -> [ARFileModel] {
+		guard _data.starts(with: Data("!<arch>\n".utf8)) else {
 			throw ARError.badArchive("Invalid magic")
 		}
 		
-		let data = _data.subdata(in: 8..<_data.endIndex)
-		
-		var offset = 0
 		var files: [ARFileModel] = []
-		while offset < data.count {
-			let fileInfo = try _getFileInfo(data, offset)
-			files.append(fileInfo)
-			offset += fileInfo.size + 60
+		var offset = 8
+		// Fewer bytes than a header after the last member is padding.
+		while _data.count - offset >= Self._headerSize {
+			let file = try _member(at: offset)
+			files.append(file)
+			offset += Self._headerSize + file.size
 			offset += offset % 2
 		}
 		return files
 	}
 	
-	private func _getFileInfo(_ data: Data, _ offset: Int) throws -> ARFileModel {
-		let size = Int(_removePadding(String(data: data.subdata(in: offset+48..<offset+48+10), encoding: .ascii) ?? "0"))!
-		if size < 1 {
+	private func _member(at offset: Int) throws -> ARFileModel {
+		func field(_ start: Int, _ length: Int) -> String {
+			let first = _data.startIndex + offset + start
+			return String(decoding: _data[first..<(first + length)], as: UTF8.self)
+				.trimmingCharacters(in: .whitespaces)
+		}
+		
+		guard let size = Int(field(48, 10)), size >= 0, size <= _data.count - offset - Self._headerSize else {
 			throw ARError.badArchive("Invalid size")
 		}
 		
-		let name = _removePadding(String(data: data.subdata(in: offset..<offset+16), encoding: .ascii) ?? "")
-		guard name != "" else {
+		// GNU ar ends names with a slash. The name becomes a file name: it must
+		// not lead to another folder.
+		var name = field(0, 16)
+		if name.hasSuffix("/") { name.removeLast() }
+		guard !name.isEmpty, name != ".", name != "..", !name.contains("/"), !name.contains("\0") else {
 			throw ARError.badArchive("Invalid name")
 		}
 		
+		let content = _data.startIndex + offset + Self._headerSize
 		return ARFileModel(
 			name: name,
-			modificationDate: NSDate(timeIntervalSince1970: Double(_removePadding(String(data: data.subdata(in: offset+16..<offset+16+12), encoding: .ascii) ?? "0"))!) as Date,
-			ownerId: Int(_removePadding(String(data: data.subdata(in: offset+28..<offset+28+6), encoding: .ascii) ?? "0"))!,
-			groupId: Int(_removePadding(String(data: data.subdata(in: offset+34..<offset+34+6), encoding: .ascii) ?? "0"))!,
-			mode: Int(_removePadding(String(data: data.subdata(in: offset+40..<offset+40+8), encoding: .ascii) ?? "0"))!,
+			// Often left blank; nothing depends on them.
+			modificationDate: Date(timeIntervalSince1970: Double(Int(field(16, 12)) ?? 0)),
+			ownerId: Int(field(28, 6)) ?? 0,
+			groupId: Int(field(34, 6)) ?? 0,
+			mode: Int(field(40, 8)) ?? 0,
 			size: size,
-			content: data.subdata(in: offset+60..<offset+60+size)
+			content: _data.subdata(in: content..<(content + size))
 		)
-	}
-	
-	private func _removePadding(_ paddedString: String) -> String {
-		let data = paddedString.data(using: .utf8)!
-		
-		guard let firstNonSpaceIndex = data.firstIndex(of: UInt8(ascii: " ")) else {
-			return paddedString
-		}
-		
-		let actualData = data[..<firstNonSpaceIndex]
-		return String(data: actualData, encoding: .utf8)!
 	}
 }
 
-enum ARError: Error {
+enum ARError: LocalizedError {
 	case badArchive(String)
+	
+	var errorDescription: String? {
+		switch self {
+		case .badArchive(let reason): "The .deb file is damaged (\(reason))."
+		}
+	}
+}
+
+extension URL {
+	/// `path`, as named in an archive, inside this folder; nil if it would lead
+	/// out of it ("../../Library/..."), which a normal archive never does.
+	func appendingArchivePath(_ path: String) -> URL? {
+		let components = path.split(separator: "/", omittingEmptySubsequences: true).filter { $0 != "." }
+		guard !components.contains("..") else { return nil }
+		return components.reduce(self) { $0.appendingPathComponent(String($1)) }
+	}
 }

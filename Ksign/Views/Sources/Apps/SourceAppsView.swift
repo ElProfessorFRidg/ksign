@@ -58,6 +58,8 @@ struct SourceAppsView: View {
     var object: [AltSource]
     @ObservedObject var viewModel: SourcesViewModel
     @State private var _sources: [ASRepository]?
+    /// Revision of `_sources`, always set with them.
+    @State private var _sourcesRevision = 0
     
     @FetchRequest(
         entity: AltSource.entity(),
@@ -74,7 +76,7 @@ struct SourceAppsView: View {
             {
                 SourceAppsTableRepresentableView(
                     sources: _sources,
-                    revision: viewModel.revision(for: object),
+                    revision: _sourcesRevision,
                     searchText: $_searchText,
                     sortOption: $_sortOption,
                     sortAscending: $_sortAscending,
@@ -131,8 +133,8 @@ struct SourceAppsView: View {
             Divider()
             
             Button(.localized("Copy"), systemImage: "doc.on.doc") {
-                UIPasteboard.general.string = object.map {
-                    $0.sourceURL!.absoluteString
+                UIPasteboard.general.string = object.compactMap {
+                    $0.sourceURL?.absoluteString
                 }.joined(separator: "\n")
                 UINotificationFeedbackGenerator().notificationOccurred(.success)
             }
@@ -190,6 +192,10 @@ struct SourceAppsView: View {
         .onReceive(viewModel.$revision) { _ in
             _load()
         }
+        // A source added or removed can already be loaded: no revision follows.
+        .onChange(of: object) { newObjects in
+            _load(newObjects)
+        }
         .onReceive(AppPresenceStore.shared.$updates.map(\.count).removeDuplicates()) { count in
             _updateCount = count
         }
@@ -217,8 +223,10 @@ struct SourceAppsView: View {
         
     }
     
-    private func _load() {
-        _sources = object.compactMap { viewModel.sources[$0] }
+    private func _load(_ objects: [AltSource]? = nil) {
+        let objects = objects ?? object
+        _sources = objects.compactMap { viewModel.sources[$0] }
+        _sourcesRevision = viewModel.revision(for: objects)
     }
 
     private var _loadError: String? {

@@ -63,23 +63,14 @@ extension FileManager {
 			}
 		}
 		
+		// A clone for files and folders alike: the file used to be read
+		// whole into memory and written back.
 		do {
-			var isDirectory: ObjCBool = false
-			if self.fileExists(atPath: url.path, isDirectory: &isDirectory) && isDirectory.boolValue {
-				try self.copyItem(at: url, to: destination.dest)
-				completion(destination.dest)
-			} else {
-				let fileData = try Data(contentsOf: url)
-				try fileData.write(to: destination.dest)
-				completion(destination.dest)
-			}
+			try? removeItem(at: destination.dest)
+			try cloneItem(at: url, to: destination.dest)
+			completion(destination.dest)
 		} catch {
-			do {
-				try self.copyItem(at: url, to: destination.dest)
-				completion(destination.dest)
-			} catch {
-				print("Error in moveAndStore: \(error.localizedDescription)")
-			}
+			print("Error in moveAndStore: \(error.localizedDescription)")
 		}
 	}
 	
