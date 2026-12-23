@@ -124,17 +124,15 @@ final class CrashLog: ObservableObject {
 		return tail.range(of: Data(KS_CRASH_MARKER.utf8)) != nil
 	}
 
+	/// Names the exact build: a backtrace can only be read with its binary.
 	private static func _header() -> String {
 		var system = utsname()
 		uname(&system)
 		let model = withUnsafeBytes(of: &system.machine) { raw in
 			String(decoding: raw.prefix(while: { $0 != 0 }), as: UTF8.self)
 		}
-		let info = Bundle.main.infoDictionary
-		let version = info?["CFBundleShortVersionString"] as? String ?? "?"
-		let build = info?["CFBundleVersion"] as? String ?? "?"
 		let formatter = ISO8601DateFormatter()
 		let os = ProcessInfo.processInfo.operatingSystemVersionString
-		return "Ksign \(version) (\(build)) · iOS \(os) · \(model) · \(formatter.string(from: Date()))\n\n"
+		return "Ksign \(Bundle.main.releaseName) · iOS \(os) · \(model) · \(formatter.string(from: Date()))\n\n"
 	}
 }

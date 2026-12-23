@@ -90,6 +90,9 @@ jobs:
       - name: Set app version
         run: |
           sed -i '' -E "s/MARKETING_VERSION = [0-9.]+;/MARKETING_VERSION = ${{ steps.version.outputs.next }};/" Ksign.xcodeproj/project.pbxproj
+          # Betas and the release they prepare have the same version: this tells
+          # them apart in About and in crash reports.
+          plutil -replace KSBuild -string "${{ steps.version.outputs.tag }} (${GITHUB_SHA:0:7})" Ksign/Resources/Info.plist
 
       - name: Check source loading and release galleries
         run: bash scripts/check-source-loading.sh
