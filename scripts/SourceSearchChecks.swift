@@ -99,6 +99,14 @@ enum SourceSearchChecks {
 		expect(names(index, "a", .name).count == 5 && names(index, "a", .date).count == 5, "sorted lists after adding a source")
 		index.load([first])
 		expect(names(index, "zebra") == [] && names(index, "", .name) == ["Alpha", "Beta"], "apps of a removed source still listed")
+		// A source refreshed with fewer apps, as at launch when the saved copy
+		// is replaced: the list crashed on a row whose app was gone.
+		index.load([second])
+		expect(names(index, "").count == 3, "saved copy")
+		index.load([source([app("Gamma")])])
+		for order in [SourceAppsIndex.Order.source, .name, .date] {
+			expect(names(index, "", order) == ["Gamma"] && names(index, "zebra", order) == [], "apps gone from a refreshed source, \(order)")
+		}
 		index.load([])
 		expect(names(index, "alpha") == [] && names(index, "") == [], "empty sources")
 		

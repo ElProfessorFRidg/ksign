@@ -121,6 +121,8 @@
 			</array>
 		</dict>
 	</array>
+	<key>KSBuild</key>
+	<string>development</string>
 	<key>UIBackgroundModes</key>
 	<array>
 		<string>audio</string>

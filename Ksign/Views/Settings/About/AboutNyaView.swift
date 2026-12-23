@@ -30,7 +30,7 @@ struct AboutNyaView: View {
                     
                     HStack(spacing: 4) {
                         Text("Version")
-                        Text(Bundle.main.version)
+                        Text(verbatim: Bundle.main.releaseName)
                     }
                     .font(.footnote)
                     .foregroundStyle(.secondary)
