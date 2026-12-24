@@ -85,10 +85,17 @@ extension ServerInstaller {
 	}
 	
 	private func _createIcon(_ r: CGFloat) -> Data {
-		let renderer = UIGraphicsImageRenderer(size: .init(width: r, height: r))
-		let image = renderer.image { ctx in
+		let format = UIGraphicsImageRendererFormat()
+		format.scale = 1
+		let bounds = CGRect(x: 0, y: 0, width: r, height: r)
+		let icon = Storage.shared.onContext { () -> URL? in
+			guard let name = app.icon, !name.isEmpty else { return nil }
+			return Storage.shared.getAppDirectory(for: app)?.appendingPathComponent(name)
+		}.flatMap { UIImage(contentsOfFile: $0.path) }
+		let image = UIGraphicsImageRenderer(size: bounds.size, format: format).image { ctx in
 			UIColor.accent.setFill()
-			ctx.fill(.init(x: 0, y: 0, width: r, height: r))
+			ctx.fill(bounds)
+			icon?.draw(in: bounds)
 		}
 		return image.pngData()!
 	}
@@ -110,7 +117,9 @@ extension ServerInstaller {
 				],
 				[
 					"kind": "display-image",
-					"url": "https://raw.githubusercontent.com/Nyasami/Ksign/refs/heads/main/Ksign/Resources/Assets.xcassets/AppIcons/AppIcon.appiconset/Ksign-default.png",
+					// From here rather than from GitHub: nothing to wait for on
+					// the network, and the app's own icon while it installs.
+					"url": displayImageSmallEndpoint.absoluteString,
 				],
 			],
 			"metadata": [

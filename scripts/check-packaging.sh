@@ -24,14 +24,12 @@ diff -r "$CHECK_DIR/extracted/Payload/Check App.app" "$APP"
 echo "Packaging: unzip, zipfile and ditto agree with the app folder."
 
 # iOS receives an app through SZExtractor: it must extract the streamable package
-# as it arrives, files, modes and symlinks included. The plain one shows what
-# the metadata changes: it is only copied to disk.
+# as it arrives, files, modes and symlinks included. The plain package is only
+# there to compare: its line says what iOS did with Ksign's packages before.
 xcrun clang -fobjc-arc -Wall -framework Foundation scripts/streaming_zip_check.m -o "$CHECK_DIR/streaming-check"
-"$CHECK_DIR/streaming-check" "$CHECK_DIR/work/plain.ipa" "$CHECK_DIR/passthrough" passthrough
+"$CHECK_DIR/streaming-check" "$CHECK_DIR/work/plain.ipa" "$CHECK_DIR/plain" || true
 "$CHECK_DIR/streaming-check" "$CHECK_DIR/work/streamable.ipa" "$CHECK_DIR/streamed" stream
-if [ -d "$CHECK_DIR/streamed/Payload" ]; then
-  diff -r "$CHECK_DIR/streamed/Payload/Check App.app" "$APP"
-  modes() { (cd "$1" && find . -exec stat -f '%Sp %N' {} + | sort -k 2); }
-  diff <(modes "$CHECK_DIR/streamed/Payload/Check App.app") <(modes "$APP")
-  echo "Streaming: Apple's extractor rebuilt the app from the stream."
-fi
+diff -r "$CHECK_DIR/streamed/Payload/Check App.app" "$APP"
+modes() { (cd "$1" && find . -exec stat -f '%Sp %N' {} + | sort -k 2); }
+diff <(modes "$CHECK_DIR/streamed/Payload/Check App.app") <(modes "$APP")
+echo "Streaming: Apple's extractor rebuilt the app from the stream."

@@ -1,11 +1,11 @@
 // Feeds an .ipa to Apple's own streaming extractor, the code that receives an
 // app on iOS (StreamingZip.framework, private, also part of macOS).
 //
-// usage: streaming_zip_check <ipa> <output folder> <stream|passthrough>
+// usage: streaming_zip_check <ipa> <output folder> [stream]
 //
-// "stream": the app is extracted while the bytes arrive. "passthrough": the
-// extractor does not recognise the archive and only copies it to disk, to be
-// extracted afterwards.
+// Says whether the app was extracted while its bytes arrived, or "passed
+// through": not recognised, only copied to disk to be extracted afterwards.
+// With "stream", passing through is a failure.
 
 #import <Foundation/Foundation.h>
 #import <dlfcn.h>
@@ -48,15 +48,14 @@ static int failed(const char *step, uintptr_t first) {
 
 int main(int argc, char **argv) {
 	@autoreleasepool {
-		if (argc != 4) return 64;
+		if (argc < 3) return 64;
 		NSString *output = @(argv[2]);
-		BOOL expectsStream = strcmp(argv[3], "stream") == 0;
+		BOOL mustStream = argc > 3 && strcmp(argv[3], "stream") == 0;
 		dlopen("/System/Library/PrivateFrameworks/StreamingZip.framework/StreamingZip", RTLD_NOW);
 		Class class = NSClassFromString(@"SZExtractor");
 		if (!class) {
-			// Not on this macOS: nothing to check against.
-			printf("StreamingZip is not available here, skipped.\n");
-			return 0;
+			printf("SZExtractor was not found on this macOS\n");
+			return 1;
 		}
 		for (NSString *name in @[@"initForLocalExtractionWithPath:options:resumptionOffset:", @"setDelegate:", @"supplyBytes:withCompletionBlock:", @"finishStreamWithCompletionBlock:"]) {
 			if (![class instancesRespondToSelector:NSSelectorFromString(name)]) {
@@ -110,8 +109,8 @@ int main(int argc, char **argv) {
 			sent / 1e6, seconds, delegate.progress,
 			delegate.archivePath ? ", left at " : "", delegate.archivePath ? delegate.archivePath.UTF8String : "");
 		if (errors) return 1;
-		if (delegate.passedThrough == expectsStream) {
-			printf("expected %s\n", argv[3]);
+		if (mustStream && delegate.passedThrough) {
+			printf("It had to be extracted while received.\n");
 			return 1;
 		}
 		return 0;

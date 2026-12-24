@@ -166,9 +166,9 @@ enum IPAPacker {
 		static func metadata(for manifest: Manifest) throws -> [UInt8] {
 			let values: [String: Any] = [
 				"Version": 2,
-				// Every record of the archive, the folder and this file included:
-				// iOS fails the install if it receives fewer.
-				"RecordCount": manifest.entries.count + 2,
+				// Without META-INF and this file, as in Apple's own archives. iOS
+				// ends the extraction by this count: it has to be exact.
+				"RecordCount": manifest.entries.count,
 				"TotalUncompressedBytes": manifest.totalBytes,
 				// Signed 16-bit values, as in Apple's own packages.
 				"StandardDirectoryPerms": Int(Int16(truncatingIfNeeded: directoryMode)),

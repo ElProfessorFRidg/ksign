@@ -14,12 +14,13 @@ for folder, dirs, files in os.walk(app):
 METADATA = ["META-INF/", "META-INF/com.apple.ZipMetadata.plist"]
 names = set(archive.namelist())
 if METADATA[0] in names:
-    # Streamable: the metadata comes first and counts every record, and each
-    # local header is complete (iOS does not wait for the central directory).
+    # Streamable: the metadata comes first and counts every other record, as in
+    # Apple's archives, and each local header is complete (iOS does not wait for
+    # the central directory).
     infos = sorted(archive.infolist(), key=lambda info: info.header_offset)
     assert [info.filename for info in infos[:2]] == METADATA, "metadata is not first"
     metadata = plistlib.loads(archive.read(METADATA[1]))
-    assert metadata["RecordCount"] == len(infos), metadata
+    assert metadata["RecordCount"] == len(infos) - 2, metadata
     assert metadata["TotalUncompressedBytes"] == sum(info.file_size for info in infos[2:]), metadata
     assert metadata["Version"] == 2, metadata
     standard = {metadata["StandardDirectoryPerms"] & 0xFFFF, metadata["StandardFilePerms"] & 0xFFFF}
