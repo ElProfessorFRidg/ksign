@@ -59,6 +59,13 @@ enum SigningChecks {
 	/// The system's decoder may refuse a file (SWCompression then reads it), but
 	/// it must never give something else than the content.
 	static func decompression() {
+		let output = FileManager.default.temporaryDirectory.appendingPathComponent("decoded-\(UUID().uuidString)")
+		func read(_ decode: (Data, URL) -> Bool, _ data: Data) -> Data? {
+			defer { try? FileManager.default.removeItem(at: output) }
+			let isDone = decode(data, output)
+			expect(isDone == FileManager.default.fileExists(atPath: output.path), "a refused file leaves nothing behind")
+			return isDone ? try? Data(contentsOf: output) : nil
+		}
 		let content = Data(String(repeating: "tweak data 0123456789\n", count: 150_000).utf8)
 		let xz = Data(base64Encoded: "/Td6WFoAAATm1rRGAgAhARYAAAB0L+Wj//8mAYRdADodyM2G7yckqaB3UyvtEgDSEBW1n5JGHgWAforzKkpyvj1yh21GPJyCeyeQ1HqxMMEvNnvVFf+eHeJkmVgGkK90V1ukixgpcfYQ/D3QF10U9r9aW2UfLfJP9Dm3bNxL/VOubqFC6EufE/4elfvNXeDkRvZU8Ih1LDDbwlBUkSKXBgNfyXA7FMAyN5ilFQGl6KMJKuyq/1omrHIMFpKnvjmPJOFwnqcjX+woy4XRlZiKfiqR8id19xnABphNmP3Yr9WQD8QlU/j1kTYxBaWw7m/BcE1HDNGREaqtYB26zrEnGFxZhulmUli+6XasWeTlWwUI+cfarfz7Uit0zR5bIEL53VM9+ClkCTuAyyps37U78MS9Ll+qDz5LZkKQEw7/EJP4cXhZ+AvN/5UoRg+p/Hze+5owLlbAj4Xzg4HAZcQlU/j1kTYxBaWw7m/BcE1HDNGREaqtYB26zrEnGFxZhulmUli+6XasWeTlWwUI+cfarfz7Uit0zR5bIEL53VM99+LrCdOSW3gArwDsc1On/b6ufDEan7eNMW5wnqcjX+woy4XRlZiKfiqR8id19xnABphNmP3Yr9WQD8QlU/j1kTYxBaWw7m/BcE1HDNGREaqtYB26zrEnGFxZhulmUli+6XasWeTlWwUI+cfarfz7Uit0zR5bIEL53VM9+ClkCTuAyyps37U78MS9Ll+qDz5LZkKQEw7/EJP4cXhZ+AvN/5UoRg+p/Hze+5owLlbAj4Xzg4HAYMcsVQAAAAAAAIy6httv5eKfAAHVBKC1yQHuhueXscRn+wIAAAAABFla")!
 		let xz32 = Data(base64Encoded: "/Td6WFoAAAFpIt42AgAhARYAAAB0L+Wj//8mAYRdADodyM2G7yckqaB3UyvtEgDSEBW1n5JGHgWAforzKkpyvj1yh21GPJyCeyeQ1HqxMMEvNnvVFf+eHeJkmVgGkK90V1ukixgpcfYQ/D3QF10U9r9aW2UfLfJP9Dm3bNxL/VOubqFC6EufE/4elfvNXeDkRvZU8Ih1LDDbwlBUkSKXBgNfyXA7FMAyN5ilFQGl6KMJKuyq/1omrHIMFpKnvjmPJOFwnqcjX+woy4XRlZiKfiqR8id19xnABphNmP3Yr9WQD8QlU/j1kTYxBaWw7m/BcE1HDNGREaqtYB26zrEnGFxZhulmUli+6XasWeTlWwUI+cfarfz7Uit0zR5bIEL53VM9+ClkCTuAyyps37U78MS9Ll+qDz5LZkKQEw7/EJP4cXhZ+AvN/5UoRg+p/Hze+5owLlbAj4Xzg4HAZcQlU/j1kTYxBaWw7m/BcE1HDNGREaqtYB26zrEnGFxZhulmUli+6XasWeTlWwUI+cfarfz7Uit0zR5bIEL53VM99+LrCdOSW3gArwDsc1On/b6ufDEan7eNMW5wnqcjX+woy4XRlZiKfiqR8id19xnABphNmP3Yr9WQD8QlU/j1kTYxBaWw7m/BcE1HDNGREaqtYB26zrEnGFxZhulmUli+6XasWeTlWwUI+cfarfz7Uit0zR5bIEL53VM9+ClkCTuAyyps37U78MS9Ll+qDz5LZkKQEw7/EJP4cXhZ+AvN/5UoRg+p/Hze+5owLlbAj4Xzg4HAYMcsVQAAAAAAANMYrPoAAdEEoLXJAfjEdgw+MA2LAgAAAAABWVo=")!
@@ -67,16 +74,16 @@ enum SigningChecks {
 		expect(SystemDecompression.gzipBodyOffset(in: gzip) == 19, "gzip header with a name")
 		expect(SystemDecompression.gzipSize(in: gzip) == UInt32(content.count), "gzip size")
 		for (label, result) in [
-			("xz (CRC64)", SystemDecompression.xz(xz)), ("xz (CRC32)", SystemDecompression.xz(xz32)),
-			("gzip", SystemDecompression.gzip(gzip)), ("gzip, slice", SystemDecompression.gzip((Data([1, 2, 3]) + gzip).dropFirst(3))),
+			("xz (CRC64)", read(SystemDecompression.xz, xz)), ("xz (CRC32)", read(SystemDecompression.xz, xz32)),
+			("gzip", read(SystemDecompression.gzip, gzip)), ("gzip, slice", read(SystemDecompression.gzip, (Data([1, 2, 3]) + gzip).dropFirst(3))),
 		] {
 			expect(result == nil || result == content, "\(label): wrong content")
 			print("\(label): \(result == nil ? "left to SWCompression" : "read by the system")")
 		}
 		for (label, result) in [
-			("truncated xz", SystemDecompression.xz(xz.dropLast(60))), ("two xz streams", SystemDecompression.xz(xz + xz)),
-			("truncated gzip", SystemDecompression.gzip(gzip.dropLast(20))), ("two gzip members", SystemDecompression.gzip(gzip + gzip)),
-			("empty xz", SystemDecompression.xz(Data())), ("empty gzip", SystemDecompression.gzip(Data())),
+			("truncated xz", read(SystemDecompression.xz, xz.dropLast(60))), ("two xz streams", read(SystemDecompression.xz, xz + xz)),
+			("truncated gzip", read(SystemDecompression.gzip, gzip.dropLast(20))), ("two gzip members", read(SystemDecompression.gzip, gzip + gzip)),
+			("empty xz", read(SystemDecompression.xz, Data())), ("empty gzip", read(SystemDecompression.gzip, Data())),
 		] { expect(result == nil, "\(label) accepted") }
 	}
 	

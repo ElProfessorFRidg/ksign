@@ -18,6 +18,11 @@ What differs from upstream:
   handled on all cores (`src/common/parallel.cpp`);
 - the executable of a nested bundle is signed once, not once as a file and
   again as a bundle;
+- the biggest files and binaries start first, a signed executable is hashed
+  right away, and unchanged files are hashed while nested bundles are signed;
+- `ZMachO` unmaps its file (`Free` cleared the pointer first, so every
+  injected, listed or edited binary stayed mapped), and the CMS and
+  certificate readers free what they allocate;
 - a missing signature space is seen before hashing, and made by growing the
   file in place instead of copying it.
 

@@ -205,14 +205,16 @@ bool ZSignAsset::GetCMSContent(const string& strCMSDataInput, string& strContent
 		return false;
 	}
 
-	BIO* in = BIO_new(BIO_s_mem());
-	OPENSSL_assert((size_t)BIO_write(in, strCMSDataInput.data(), (int)strCMSDataInput.size()) == strCMSDataInput.size());
-	CMS_ContentInfo* cms = d2i_CMS_bio(in, NULL);
+	unique_ptr<BIO, decltype(&BIO_free_all)> in(BIO_new_mem_buf(strCMSDataInput.data(), (int)strCMSDataInput.size()), BIO_free_all);
+	if (!in) {
+		return CMSError();
+	}
+	unique_ptr<CMS_ContentInfo, decltype(&CMS_ContentInfo_free)> cms(d2i_CMS_bio(in.get(), NULL), CMS_ContentInfo_free);
 	if (!cms) {
 		return CMSError();
 	}
 
-	ASN1_OCTET_STRING** pos = CMS_get0_content(cms);
+	ASN1_OCTET_STRING** pos = CMS_get0_content(cms.get());
 	if (!pos) {
 		return CMSError();
 	}
@@ -262,17 +264,17 @@ bool ZSignAsset::GetCertSubjectCN(const string& strCertData, string& strSubjectC
 		return false;
 	}
 
-	BIO* bcert = BIO_new_mem_buf(strCertData.c_str(), (int)strCertData.size());
+	unique_ptr<BIO, decltype(&BIO_free_all)> bcert(BIO_new_mem_buf(strCertData.c_str(), (int)strCertData.size()), BIO_free_all);
 	if (!bcert) {
 		return CMSError();
 	}
 
-	X509* cert = PEM_read_bio_X509(bcert, NULL, 0, NULL);
+	unique_ptr<X509, decltype(&X509_free)> cert(PEM_read_bio_X509(bcert.get(), NULL, 0, NULL), X509_free);
 	if (!cert) {
 		return CMSError();
 	}
 
-	return GetCertSubjectCN(cert, strSubjectCN);
+	return GetCertSubjectCN(cert.get(), strSubjectCN);
 }
 
 void ZSignAsset::ParseCertSubject(const string& strSubject, jvalue& jvSubject)

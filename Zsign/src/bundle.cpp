@@ -130,28 +130,108 @@ bool ZBundle::HashFile(const string& strFile, bool bKeep, string& strSHA1Base64,
 	return bRet;
 }
 
-bool ZBundle::GetObjectsToSign(const string& strFolder, jvalue& jvInfo)
+// Hashes files on all cores, the biggest first: one of them started last would
+// keep a single core busy while the others wait. Empty paths are skipped.
+void ZBundle::HashFiles(const vector<string>& arrPaths, bool bKeep, vector<pair<string, string>>& arrHashes)
 {
-	vector<string> allBundles;
-	
-	std::function<void(const string&)> findAllBundles = [&](const string& currentPath) {
-		ZFile::EnumFolder(currentPath.c_str(), false, NULL, [&](bool bFolder, const string& strPath) {
-			if (bFolder) {
-				if (ZFile::IsPathSuffix(strPath, ".app") ||
-					ZFile::IsPathSuffix(strPath, ".appex") ||
-					ZFile::IsPathSuffix(strPath, ".framework") ||
-					ZFile::IsPathSuffix(strPath, ".xctest")) {
-					allBundles.push_back(strPath);
-					findAllBundles(strPath);
-				} else {
-					findAllBundles(strPath);
+	const int64_t nBig = 256 * 1024;
+	vector<pair<int64_t, size_t>> arrBig;
+	vector<size_t> arrSmall;
+	for (size_t i = 0; i < arrPaths.size(); i++) {
+		if (arrPaths[i].empty()) {
+			continue;
+		}
+		if (bKeep) {
+			lock_guard<mutex> lock(m_hashMutex);
+			auto it = m_mapHashes.find(arrPaths[i]);
+			if (it != m_mapHashes.end()) {
+				arrHashes[i] = it->second;
+				continue;
+			}
+		}
+		int64_t nSize = ZFile::GetFileSize(arrPaths[i].c_str());
+		if (nSize >= nBig) {
+			arrBig.push_back(make_pair(nSize, i));
+		} else {
+			arrSmall.push_back(i);
+		}
+	}
+	sort(arrBig.rbegin(), arrBig.rend());
+
+	const size_t uPart = 8; // small files go by groups
+	size_t uGroups = (arrSmall.size() + uPart - 1) / uPart;
+	ZParallel::For(arrBig.size() + uGroups, [&](size_t n) {
+		if (n < arrBig.size()) {
+			size_t i = arrBig[n].second;
+			HashFile(arrPaths[i], bKeep, arrHashes[i].first, arrHashes[i].second);
+			return;
+		}
+		size_t uBegin = (n - arrBig.size()) * uPart;
+		for (size_t k = uBegin; k < min(arrSmall.size(), uBegin + uPart); k++) {
+			size_t i = arrSmall[k];
+			HashFile(arrPaths[i], bKeep, arrHashes[i].first, arrHashes[i].second);
+		}
+	});
+}
+
+// Files of the app that signing does not change: they can be hashed while the
+// bundles inside the app are signed, instead of after the last one.
+void ZBundle::HashUnchangedFiles(jvalue& jvRoot)
+{
+	set<string> setChanged;
+	setChanged.insert(jvRoot["bundle_executable"].as_string());
+	setChanged.insert("embedded.mobileprovision");
+	setChanged.insert("_CodeSignature/CodeResources");
+	for (size_t i = 0; i < jvRoot["files"].size(); i++) {
+		setChanged.insert(jvRoot["files"][i].as_string());
+	}
+	// What is inside a bundle is hashed with this bundle.
+	vector<string> arrBundles;
+	for (size_t i = 0; jvRoot.has("folders") && i < jvRoot["folders"].size(); i++) {
+		arrBundles.push_back(m_strAppFolder + "/" + jvRoot["folders"][i]["path"].as_string());
+	}
+
+	vector<string> arrPaths;
+	ZFile::EnumFolder(m_strAppFolder.c_str(), true,
+		[&](bool bFolder, const string& strPath) {
+			return bFolder && find(arrBundles.begin(), arrBundles.end(), strPath) != arrBundles.end();
+		},
+		[&](bool bFolder, const string& strPath) {
+			if (!bFolder && 0 == setChanged.count(strPath.substr(m_strAppFolder.size() + 1))) {
+#ifndef _WIN32
+				// A link can lead to a file that is signed.
+				struct stat st = { 0 };
+				if (0 != lstat(strPath.c_str(), &st) || !S_ISREG(st.st_mode) || st.st_nlink > 1) {
+					return false;
 				}
+#endif
+				arrPaths.push_back(strPath);
 			}
 			return false;
 		});
-	};
-	
-	findAllBundles(strFolder);
+	vector<pair<string, string>> arrHashes(arrPaths.size());
+	HashFiles(arrPaths, true, arrHashes);
+}
+
+bool ZBundle::GetObjectsToSign(const string& strFolder, jvalue& jvInfo)
+{
+	// Bundles and files, in one walk.
+	vector<string> allBundles;
+	vector<string> arrPaths;
+	ZFile::EnumFolder(strFolder.c_str(), true, NULL, [&](bool bFolder, const string& strPath) {
+		if (bFolder) {
+			if (ZFile::IsPathSuffix(strPath, ".app") ||
+				ZFile::IsPathSuffix(strPath, ".appex") ||
+				ZFile::IsPathSuffix(strPath, ".framework") ||
+				ZFile::IsPathSuffix(strPath, ".xctest")) {
+				allBundles.push_back(strPath);
+			}
+		} else if (string::npos == strPath.find(".dSYM") &&
+			string::npos == strPath.find("_WatchKitStub")) {
+			arrPaths.push_back(strPath);
+		}
+		return false;
+	});
 	
 	sort(allBundles.begin(), allBundles.end(), [](const string& a, const string& b) {
 		size_t depthA = count(a.begin(), a.end(), '/');
@@ -167,15 +247,6 @@ bool ZBundle::GetObjectsToSign(const string& strFolder, jvalue& jvInfo)
 		}
 	}
 	
-	vector<string> arrPaths;
-	ZFile::EnumFolder(strFolder.c_str(), true, NULL, [&](bool bFolder, const string& strPath) {
-		if (!bFolder && string::npos == strPath.find(".dSYM") &&
-			string::npos == strPath.find("_WatchKitStub")) {
-			arrPaths.push_back(strPath);
-		}
-		return false;
-	});
-
 	// Thousands of files to open, only to read four bytes.
 	vector<uint8_t> arrIsMachO(arrPaths.size(), 0);
 	const size_t uPart = 64;
@@ -229,16 +300,13 @@ bool ZBundle::GenerateCodeResources(const string& strFolder, jvalue& jvCodeRes)
 	const vector<string> arrFiles(setFiles.begin(), setFiles.end());
 	const bool bKeep = (NULL == m_pSignAssets);
 	vector<pair<string, string>> arrHashes(arrFiles.size());
-	const size_t uPart = 8;
-	ZParallel::For((arrFiles.size() + uPart - 1) / uPart, [&](size_t part) {
-		size_t uEnd = min(arrFiles.size(), (part + 1) * uPart);
-		for (size_t i = part * uPart; i < uEnd; i++) {
-			if (m_bRemoveProvision && arrFiles[i] == "embedded.mobileprovision") {
-				continue;
-			}
-			HashFile(strFolder + "/" + arrFiles[i], bKeep, arrHashes[i].first, arrHashes[i].second);
-		}
-	});
+	vector<string> arrPaths;
+	arrPaths.reserve(arrFiles.size());
+	for (const string& strFile : arrFiles) {
+		bool bSkip = m_bRemoveProvision && strFile == "embedded.mobileprovision";
+		arrPaths.push_back(bSkip ? "" : strFolder + "/" + strFile);
+	}
+	HashFiles(arrPaths, bKeep, arrHashes);
 
 	jvalue& jvFiles = jvCodeRes["files"];
 	jvalue& jvFiles2 = jvCodeRes["files2"];
@@ -389,9 +457,11 @@ bool ZBundle::SignFiles(jvalue& jvNode)
 	// Two paths can lead to one file (Foo -> Versions/A/Foo): never sign it
 	// from two threads. The last path wins, as when they were signed in turn.
 	map<pair<dev_t, ino_t>, size_t> mapInodes;
+	map<string, int64_t> mapSizes;
 	for (size_t i = 0; i < arrFiles.size(); i++) {
 		struct stat st = { 0 };
 		if (0 == stat((m_strAppFolder + "/" + arrFiles[i]).c_str(), &st)) {
+			mapSizes[arrFiles[i]] = (int64_t)st.st_size;
 			auto inserted = mapInodes.insert(make_pair(make_pair(st.st_dev, st.st_ino), i));
 			if (!inserted.second) {
 				arrFiles[inserted.first->second].clear();
@@ -400,6 +470,11 @@ bool ZBundle::SignFiles(jvalue& jvNode)
 		}
 	}
 	arrFiles.erase(remove(arrFiles.begin(), arrFiles.end(), string()), arrFiles.end());
+
+	// The biggest first, see HashFiles.
+	stable_sort(arrFiles.begin(), arrFiles.end(), [&](const string& a, const string& b) {
+		return mapSizes[a] > mapSizes[b];
+	});
 #endif
 
 	// Loose binaries do not depend on each other.
@@ -441,6 +516,15 @@ bool ZBundle::SignFolders(jvalue& jvNode)
 			while (uEnd < arrFolders.size() && depth(arrFolders[uEnd]) == depth(arrFolders[uBegin])) {
 				uEnd++;
 			}
+			// The biggest first, see HashFiles.
+			map<jvalue*, int64_t> mapSizes;
+			for (size_t i = uBegin; i < uEnd; i++) {
+				jvalue& jvFolder = *arrFolders[i];
+				mapSizes[&jvFolder] = ZFile::GetFileSizeV("%s/%s/%s", m_strAppFolder.c_str(), jvFolder["path"].as_cstr(), jvFolder["bundle_executable"].as_cstr());
+			}
+			stable_sort(arrFolders.begin() + uBegin, arrFolders.begin() + uEnd, [&](jvalue* a, jvalue* b) {
+				return mapSizes[a] > mapSizes[b];
+			});
 		}
 		atomic<bool> bSuccess(true);
 		ZParallel::For(uEnd - uBegin, [&](size_t i) {
@@ -458,7 +542,20 @@ bool ZBundle::SignFolders(jvalue& jvNode)
 
 bool ZBundle::SignNode(jvalue& jvNode)
 {
-	if (!SignFiles(jvNode) || !SignFolders(jvNode)) {
+	if ("/" == jvNode["path"].as_string() && NULL == m_pSignAssets && m_bForceSign) {
+		bool bSigned = false;
+		jvalue jvRoot = jvNode; // signing writes to jvNode meanwhile
+		ZParallel::For(2, [&](size_t i) {
+			if (0 == i) {
+				bSigned = SignFiles(jvNode) && SignFolders(jvNode);
+			} else {
+				HashUnchangedFiles(jvRoot);
+			}
+		});
+		if (!bSigned) {
+			return false;
+		}
+	} else if (!SignFiles(jvNode) || !SignFolders(jvNode)) {
 		return false;
 	}
 
@@ -584,6 +681,13 @@ bool ZBundle::SignNode(jvalue& jvNode)
 
 	if (!macho.Sign(m_pSignAsset, bForceSign, strBundleId, strInfoSHA1, strInfoSHA256, strCodeResData)) {
 		return false;
+	}
+
+	// The bundle around this one lists its executable: hashed now, while other
+	// bundles are still being signed.
+	if ("/" != strFolder && NULL == m_pSignAssets && m_bForceSign) {
+		string strSHA1, strSHA256;
+		HashFile(strExePath, true, strSHA1, strSHA256);
 	}
 
 	return true;

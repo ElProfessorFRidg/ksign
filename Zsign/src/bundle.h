@@ -53,6 +53,8 @@ private:
 private:
 	bool GenerateCodeResources(const string& strFolder, jvalue& jvCodeRes);
 	bool HashFile(const string& strFile, bool bKeep, string& strSHA1Base64, string& strSHA256Base64);
+	void HashFiles(const vector<string>& arrPaths, bool bKeep, vector<pair<string, string>>& arrHashes);
+	void HashUnchangedFiles(jvalue& jvRoot);
 
 private:
 	bool			m_bForceSign;

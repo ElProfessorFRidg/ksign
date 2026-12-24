@@ -13,6 +13,11 @@ import AltSourceKit
 import IDeviceSwift
 
 enum FR {
+	// One signing or import already uses every core. A second one fills the
+	// moments when the first cannot; more would only add up their memory.
+	private static let _signings = Limiter(2)
+	private static let _imports = Limiter(2)
+	
 	static func handlePackageFile(
 		_ ipa: URL,
 		download: Download? = nil,
@@ -20,6 +25,8 @@ enum FR {
 	) {
 		// The user is waiting on these: not the default (lower) priority.
 		Task.detached(priority: .userInitiated) {
+			await _imports.enter()
+			defer { Task { await _imports.leave() } }
 			let handler = AppFileHandler(file: ipa, download: download)
 			
 			do {
@@ -53,6 +60,8 @@ enum FR {
 		completion: @escaping (Result<String, Error>) -> Void
 	) {
 		Task.detached(priority: .userInitiated) {
+			await _signings.enter()
+			defer { Task { await _signings.leave() } }
 			let handler = SigningHandler(app: app, options: options)
 			if !options.onlyModify {
 				handler.appCertificate = certificate
