@@ -314,8 +314,8 @@ extension SigningView {
 			using: _temporaryOptions,
 			icon: appIcon,
 			certificate: _selectedCert()
-		) { [self] error in
-			if let error {
+		) { [self] result in
+			if case .failure(let error) = result {
 				let ok = UIAlertAction(title: .localized("Dismiss"), style: .cancel) { _ in
 					dismiss()
 				}

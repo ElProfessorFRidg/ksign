@@ -18,7 +18,9 @@ struct LibraryView: View {
 	@State private var _selectedInstallAppPresenting: AnyApp?
 	@State private var _selectedAppDylibsPresenting: AnyApp?
 	@State private var _isBulkSigningPresenting = false
-    @State private var _isBulkInstallingPresenting = false
+	@State private var _bulkInstallRequest: BulkInstallRequest?
+	/// Signed copies made by the bulk signing screen, installed once it closed.
+	@State private var _bulkSignedUUIDs: [String] = []
 	@State private var _isImportingPresenting = false
 	@State private var _isDownloadingPresenting = false
 
@@ -152,7 +154,9 @@ struct LibraryView: View {
                             .disabled(_selectedApps.isEmpty)
                         } else {
                             Button {
-                                _isBulkInstallingPresenting = true
+                                _bulkInstallRequest = BulkInstallRequest(
+                                    apps: _signedApps.filter { _selectedApps.contains($0.uuid ?? "") }
+                                )
                             } label: {
                                 NBButton(.localized("Install"), systemImage: "square.and.arrow.down")
                             }
@@ -191,27 +195,23 @@ struct LibraryView: View {
                 DylibsView(app: app.base)
 					.compatNavigationTransition(id: app.base.uuid ?? "", ns: _namespace)
 			}
-			.fullScreenCover(isPresented: $_isBulkSigningPresenting, onDismiss: {
-				// Apps picked by the certificate banner, not in edit mode.
-				if !_isEditMode.isEditing { _selectedApps.removeAll() }
-			}) {
+			.fullScreenCover(isPresented: $_isBulkSigningPresenting, onDismiss: _bulkSigningDidClose) {
 				BulkSigningView(apps: _selectedApps.compactMap { id in
 					(_importedApps.first(where: { $0.uuid == id }) as AppInfoPresentable?)
 					?? (_signedApps.first(where: { $0.uuid == id }) as AppInfoPresentable?)
-				})
-				.compatNavigationTransition(id: _selectedApps.joined(separator: ","), ns: _namespace)
-				.onReceive(NotificationCenter.default.publisher(for: NSNotification.Name("ksign.bulkSigningFinished"))) { notification in
-					_selectedTab = 1
+				}) { signed in
+					_bulkSignedUUIDs = signed
 				}
+				.compatNavigationTransition(id: _selectedApps.joined(separator: ","), ns: _namespace)
 			}
-            .sheet(isPresented: $_isBulkInstallingPresenting) {
-                BulkInstallPreviewView(apps: _selectedApps.compactMap { id in
-                    (_importedApps.first(where: { $0.uuid == id }) as AppInfoPresentable?)
-                    ?? (_signedApps.first(where: { $0.uuid == id }) as AppInfoPresentable?)
-                })
-                .presentationDetents([.medium, .large])
-                .presentationDragIndicator(.visible)
-            }
+			.sheet(item: $_bulkInstallRequest) { request in
+				BulkInstallRequestView(request: request) {
+					// Installing: nothing left to do with the selection.
+					withAnimation { _isEditMode = .inactive }
+				}
+				.presentationDetents([.medium, .large])
+				.presentationDragIndicator(.visible)
+			}
 			.sheet(isPresented: $_isImportingPresenting) {
 				FileImporterRepresentableView(
 					allowedContentTypes:  [.ipa, .tipa],
@@ -248,6 +248,14 @@ struct LibraryView: View {
 				}
 			}
         }
+        .onChange(of: _selectedTab) { tab in
+            // Only what is on screen stays selected: apps picked in Downloaded
+            // were still selected in Signed, where Install and Delete used them.
+            _selectedApps.subtract(tab == 0
+                ? _signedApps.compactMap(\.uuid)
+                : _importedApps.compactMap(\.uuid)
+            )
+        }
         .onChange(of: _isEditMode) { state in
             if !state.isEditing {
                 DispatchQueue.main.asyncAfter(deadline: .now()) {
@@ -275,6 +283,23 @@ extension LibraryView {
 
 // MARK: - Extension: View (Edit Mode Functions)
 extension LibraryView {
+	/// After bulk signing: shows the signed copies, selects them instead of the
+	/// originals, and offers to install them.
+	private func _bulkSigningDidClose() {
+		let signed = Storage.shared.getSigned(uuids: _bulkSignedUUIDs)
+		_bulkSignedUUIDs = []
+		
+		guard !signed.isEmpty else {
+			// Apps picked by the certificate banner, not in edit mode.
+			if !_isEditMode.isEditing { _selectedApps.removeAll() }
+			return
+		}
+		
+		_selectedTab = 1
+		_selectedApps = _isEditMode.isEditing ? Set(signed.compactMap(\.uuid)) : []
+		_bulkInstallRequest = BulkInstallRequest(apps: signed, asksFirst: true)
+	}
+	
 	private func _bulkDeleteSelectedApps() {
 		let appsToDelete = _selectedApps
 		

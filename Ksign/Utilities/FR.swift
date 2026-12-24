@@ -43,12 +43,14 @@ enum FR {
 		}
 	}
 	
+	/// - Parameter completion: called on the main thread with the identifier
+	///   (`Signed.uuid`) of the signed copy.
 	static func signPackageFile(
 		_ app: AppInfoPresentable,
 		using options: Options,
 		icon: UIImage?,
 		certificate: CertificatePair?,
-		completion: @escaping (Error?) -> Void
+		completion: @escaping (Result<String, Error>) -> Void
 	) {
 		Task.detached(priority: .userInitiated) {
 			let handler = SigningHandler(app: app, options: options)
@@ -67,13 +69,14 @@ enum FR {
 					await PackagingQueue.shared.prepare(appUrl, level: ArchiveHandler.installLevel)
 				}
 				
+				let uuid = handler.signedUUID
 				await MainActor.run {
-					completion(nil)
+					completion(.success(uuid))
 				}
 			} catch {
 				try? await handler.clean()
 				await MainActor.run {
-					completion(error)
+					completion(.failure(error))
 				}
 			}
 		}

@@ -43,4 +43,12 @@ extension Storage {
 		}
         completion(nil)
 	}
+	
+	/// The signed apps with these identifiers, in the same order.
+	func getSigned(uuids: [String]) -> [Signed] {
+		let request = NSFetchRequest<Signed>(entityName: "Signed")
+		request.predicate = NSPredicate(format: "uuid IN %@", uuids)
+		let apps = (try? context.fetch(request)) ?? []
+		return uuids.compactMap { uuid in apps.first { $0.uuid == uuid } }
+	}
 }

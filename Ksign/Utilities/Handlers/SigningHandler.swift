@@ -173,6 +173,9 @@ final class SigningHandler: NSObject {
 		}
 	}
 	
+	/// The library identifier of the signed app.
+	var signedUUID: String { _uuid }
+	
 	/// The signed app once `modify()` has moved it into the library.
 	var signedAppURL: URL? {
 		_fileManager.getPath(in: _fileManager.signed(_uuid), for: "app")
