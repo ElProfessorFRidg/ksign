@@ -38,14 +38,14 @@ final class ArchiveHandler: NSObject {
 	/// If the app is already being packaged (in the background after signing),
 	/// this waits for that job instead of packaging it twice.
 	/// - Parameter forSharing: an exported .ipa uses the compression level from
-	///   Settings; one for installing is never compressed (see `installLevel`).
+	///   Settings; one for installing is never compressed (see `installFormat`).
 	func archive(forSharing: Bool = false) async throws -> URL {
 		guard let appUrl = _appUrl else {
 			throw SigningFileHandlerError.appNotFound
 		}
 		let job = await PackagingQueue.shared.job(
 			for: appUrl,
-			level: forSharing ? Self.getCompressionLevel() : Self.installLevel,
+			format: forSharing ? .zip(level: Self.getCompressionLevel()) : Self.installFormat,
 			// .background is throttled for CPU and disk by iOS, while the user
 			// watches the progress bar.
 			priority: .userInitiated
@@ -85,12 +85,12 @@ final class ArchiveHandler: NSObject {
 	/// Packages `appUrl`, or returns its kept copy when it is still current.
 	nonisolated static func package(
 		appUrl: URL,
-		level: Int,
+		format: PackageFormat,
 		progress: @escaping (Double) -> Void
 	) throws -> URL {
 		// Reading the file list is enough to know if the kept copy is current.
 		let manifest = try IPAPacker.scan(app: appUrl)
-		let cached = PackageCache.url(for: appUrl, fingerprint: manifest.fingerprint, level: level)
+		let cached = PackageCache.url(for: appUrl, fingerprint: manifest.fingerprint, format: format)
 		let fileManager = FileManager.default
 		if fileManager.fileExists(atPath: cached.path) {
 			progress(1)
@@ -103,9 +103,12 @@ final class ArchiveHandler: NSObject {
 		defer { try? fileManager.removeItem(at: workDir) }
 		let package = workDir.appendingPathComponent("Archive.ipa")
 		
-		if level == 0 {
+		switch format {
+		case .streamable:
+			try IPAPacker.pack(manifest, to: package, streamable: true, progress: progress)
+		case .zip(level: 0):
 			try IPAPacker.pack(manifest, to: package, progress: progress)
-		} else {
+		case .zip(let level):
 			// Compressed packages still go through Zip's deflate.
 			let payloadUrl = workDir.appendingPathComponent("Payload")
 			try fileManager.createDirectoryIfNeeded(at: payloadUrl)
@@ -155,7 +158,10 @@ final class ArchiveHandler: NSObject {
 	/// .ipa while it receives it ("Sending Payload"), on one core, and
 	/// inflating deflated files there is slower than reading a bigger file
 	/// from this device. Packaging stored is also the fast path (IPAPacker).
-	nonisolated static let installLevel = 0
+	/// The idevice method uploads the .ipa whole before iOS extracts it.
+	nonisolated static var installFormat: PackageFormat {
+		UserDefaults.standard.integer(forKey: "Feather.installationMethod") == 1 ? .zip(level: 0) : .streamable
+	}
 	
 	nonisolated static func getCompressionLevel() -> Int {
 		UserDefaults.standard.integer(forKey: "Feather.compressionLevel")
@@ -186,13 +192,13 @@ actor PackagingQueue {
 	
 	/// Joins the running job for this app, or starts one. Awaiting a job from a
 	/// higher priority raises the job's priority.
-	func job(for appUrl: URL, level: Int, priority: TaskPriority) -> Job {
-		let key = "\(level):\(appUrl.standardizedFileURL.path)"
+	func job(for appUrl: URL, format: PackageFormat, priority: TaskPriority) -> Job {
+		let key = "\(format.id):\(appUrl.standardizedFileURL.path)"
 		if let job = _jobs[key] { return job }
 		let job = Job()
 		job.task = Task.detached(priority: priority) {
 			defer { Task { await self._finish(key) } }
-			return try ArchiveHandler.package(appUrl: appUrl, level: level, progress: job.setProgress)
+			return try ArchiveHandler.package(appUrl: appUrl, format: format, progress: job.setProgress)
 		}
 		_jobs[key] = job
 		return job
@@ -201,9 +207,9 @@ actor PackagingQueue {
 	/// Packages a freshly signed app in the background so that installing it
 	/// needs no packaging. Skipped while another job runs (bulk signing), to
 	/// avoid competing disk writes; those apps are packaged on install.
-	func prepare(_ appUrl: URL, level: Int) {
+	func prepare(_ appUrl: URL, format: PackageFormat) {
 		guard _jobs.isEmpty else { return }
-		_ = job(for: appUrl, level: level, priority: .utility)
+		_ = job(for: appUrl, format: format, priority: .utility)
 	}
 	
 	private func _finish(_ key: String) {

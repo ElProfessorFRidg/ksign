@@ -50,9 +50,21 @@ struct PackagingChecks {
         let again = try IPAPacker.scan(app: app).fingerprint
         precondition(again == manifest.fingerprint, "Fingerprint is not stable")
 
-        // Same app with every size and offset written as ZIP64.
+        // Laid out for iOS to extract it while it downloads it.
+        try IPAPacker.pack(manifest, to: root.appendingPathComponent("streamable.ipa"), streamable: true)
+
+        // Same app with every size and offset written as ZIP64. The streamable
+        // layout has no ZIP64 sizes: it must fall back to the plain one.
         IPAPacker.zip64Limit = 1000
         try IPAPacker.pack(manifest, to: root.appendingPathComponent("zip64.ipa"))
+        try IPAPacker.pack(manifest, to: root.appendingPathComponent("fallback.ipa"), streamable: true)
+        precondition(
+            FileManager.default.contentsEqual(
+                atPath: root.appendingPathComponent("zip64.ipa").path,
+                andPath: root.appendingPathComponent("fallback.ipa").path
+            ),
+            "A package with ZIP64 sizes was written as streamable"
+        )
         IPAPacker.zip64Limit = 0xFFFF_FFFF
 
         // A change to any file must change the fingerprint (new package).

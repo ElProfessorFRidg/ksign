@@ -5,18 +5,37 @@
 
 import Foundation
 
+/// How an app is packaged, depending on what the .ipa is for.
+enum PackageFormat {
+	/// A plain ZIP: exported apps, with the compression level from Settings, and
+	/// the idevice method (level 0).
+	case zip(level: Int)
+	/// Never compressed, and laid out for iOS to extract it while it downloads
+	/// it: the server method.
+	case streamable
+
+	/// Part of the kept copy's name. "0" already names plain copies kept by
+	/// earlier versions.
+	var id: String {
+		switch self {
+		case .zip(let level): return "\(level)"
+		case .streamable: return "s"
+		}
+	}
+}
+
 /// Packaged copies (.ipa) kept next to each app in the library, so that
 /// installing or exporting the same app again needs no packaging.
 ///
-/// A copy is named after the app's file fingerprint and the compression level:
+/// A copy is named after the app's file fingerprint and the package format:
 /// if any file of the app changes, the name no longer matches and the app is
 /// packaged again. Deleting the app deletes its folder, copy included.
 enum PackageCache {
 	private static let prefix = ".ksign-package-"
 
-	static func url(for app: URL, fingerprint: String, level: Int) -> URL {
+	static func url(for app: URL, fingerprint: String, format: PackageFormat) -> URL {
 		app.deletingLastPathComponent()
-			.appendingPathComponent("\(prefix)\(level)-\(fingerprint).ipa")
+			.appendingPathComponent("\(prefix)\(format.id)-\(fingerprint).ipa")
 	}
 
 	/// Moves a finished package into place and removes outdated copies of the same app.

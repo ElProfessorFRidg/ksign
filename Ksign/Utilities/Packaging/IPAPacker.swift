@@ -108,18 +108,33 @@ enum IPAPacker {
 
 	// MARK: Pack
 
+	/// - Parameter streamable: writes what iOS needs to extract the package while
+	///   it downloads it (see `StreamingZip`). Packages with a file over 4 GB,
+	///   which that format cannot describe, are written without it.
 	static func pack(
 		_ manifest: Manifest,
 		to output: URL,
+		streamable: Bool = false,
 		progress: ((Double) -> Void)? = nil
 	) throws {
-		let writer = try Writer(path: output.path)
+		let streamable = streamable && manifest.entries.allSatisfy { $0.size < zip64Limit }
+		let writer = try Writer(path: output.path, storesModes: streamable)
 		var central: [CentralRecord] = []
-		central.reserveCapacity(manifest.entries.count)
+		central.reserveCapacity(manifest.entries.count + 2)
 		var done: UInt64 = 0
 		let total = max(manifest.totalBytes, 1)
 
 		do {
+			if streamable {
+				let modified = manifest.entries.first?.modified ?? 0
+				let metadata = try StreamingZip.metadata(for: manifest)
+				central.append(try writer.addEntry(Entry(
+					name: StreamingZip.folder, path: "", mode: StreamingZip.directoryMode, size: 0, modified: modified
+				)))
+				central.append(try writer.addEntry(Entry(
+					name: StreamingZip.metadataName, path: "", mode: StreamingZip.fileMode, size: UInt64(metadata.count), modified: modified
+				), contents: metadata))
+			}
 			for entry in manifest.entries {
 				let record = try writer.addEntry(entry)
 				central.append(record)
@@ -134,6 +149,46 @@ enum IPAPacker {
 		}
 		writer.close()
 		progress?(1)
+	}
+
+	// MARK: Streaming
+
+	/// Apple's streamable ZIP, the layout of App Store packages. iOS extracts an
+	/// .ipa while it downloads it only if it starts with this metadata record.
+	/// Without it, iOS writes the whole .ipa to disk, then reads it again to
+	/// extract it: every byte is written twice.
+	enum StreamingZip {
+		static let folder = "META-INF/"
+		static let metadataName = "META-INF/com.apple.ZipMetadata.plist"
+		static let directoryMode: mode_t = S_IFDIR | 0o755
+		static let fileMode: mode_t = S_IFREG | 0o644
+
+		static func metadata(for manifest: Manifest) throws -> [UInt8] {
+			let values: [String: Any] = [
+				"Version": 2,
+				// Every record of the archive, the folder and this file included:
+				// iOS fails the install if it receives fewer.
+				"RecordCount": manifest.entries.count + 2,
+				"TotalUncompressedBytes": manifest.totalBytes,
+				// Signed 16-bit values, as in Apple's own packages.
+				"StandardDirectoryPerms": Int(Int16(truncatingIfNeeded: directoryMode)),
+				"StandardFilePerms": Int(Int16(truncatingIfNeeded: fileMode)),
+			]
+			return Array(try PropertyListSerialization.data(fromPropertyList: values, format: .xml, options: 0))
+		}
+
+		/// Local headers have no room for the mode, and the central directory
+		/// comes too late: entries with another mode than the standard ones
+		/// (executables, symlinks) carry it in an extra field.
+		static func modeField(for mode: mode_t) -> [UInt8] {
+			let isDirectory = mode & S_IFMT == S_IFDIR
+			guard mode != (isDirectory ? directoryMode : fileMode) else { return [] }
+			var field = ByteWriter()
+			field.bytes(Array("SZ".utf8))
+			field.u16(2)
+			field.u16(UInt16(truncatingIfNeeded: mode))
+			return field.data
+		}
 	}
 
 	// MARK: Writer
@@ -162,10 +217,12 @@ enum IPAPacker {
 		/// File offset of `buffer[0]`.
 		private var flushed: UInt64 = 0
 		private var isClosed = false
+		private let storesModes: Bool
 
 		var offset: UInt64 { flushed + UInt64(count) }
 
-		init(path: String) throws {
+		init(path: String, storesModes: Bool = false) throws {
+			self.storesModes = storesModes
 			fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0o644)
 			guard fd >= 0 else { throw PackError.writeFailed(errno) }
 			buffer = UnsafeMutableRawPointer.allocate(byteCount: IPAPacker.bufferSize, alignment: 16)
@@ -228,13 +285,15 @@ enum IPAPacker {
 			}
 		}
 
-		func addEntry(_ entry: Entry) throws -> CentralRecord {
+		/// - Parameter contents: written instead of the file at `entry.path`.
+		func addEntry(_ entry: Entry, contents: [UInt8]? = nil) throws -> CentralRecord {
 			let name = Array(entry.name.utf8)
 			let utf8 = name.contains { $0 >= 0x80 }
 			let (dosTime, dosDate) = IPAPacker.dosDateTime(entry.modified)
 			let headerOffset = offset
 			// Sizes are known up front; only the CRC is patched in after the data.
 			let needsZip64 = entry.size >= IPAPacker.zip64Limit
+			let modeField = storesModes ? StreamingZip.modeField(for: entry.mode) : []
 
 			var header = ByteWriter()
 			header.u32(0x0403_4B50)
@@ -247,7 +306,7 @@ enum IPAPacker {
 			header.u32(needsZip64 ? 0xFFFF_FFFF : UInt32(entry.size))
 			header.u32(needsZip64 ? 0xFFFF_FFFF : UInt32(entry.size))
 			header.u16(UInt16(name.count))
-			header.u16(needsZip64 ? 20 : 0)
+			header.u16((needsZip64 ? 20 : 0) + UInt16(modeField.count))
 			header.bytes(name)
 			if needsZip64 {
 				header.u16(0x0001)
@@ -255,10 +314,14 @@ enum IPAPacker {
 				header.u64(entry.size)
 				header.u64(entry.size)
 			}
+			header.bytes(modeField)
 			try append(header.data)
 
 			var crc: UInt32 = 0
-			if entry.isSymlink {
+			if let contents {
+				crc = contents.withUnsafeBytes { ks_crc32(0, $0.baseAddress, $0.count) }
+				try append(contents)
+			} else if entry.isSymlink {
 				// A symlink is stored as its target, with the link mode in the attributes.
 				var target = [UInt8](repeating: 0, count: Int(PATH_MAX))
 				let length = target.withUnsafeMutableBytes { raw in
