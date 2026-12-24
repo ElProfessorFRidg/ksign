@@ -30,7 +30,8 @@ public class InstallationProxy: Identifiable, ObservableObject {
 		var fileHandle: AfcFileHandle?
 		var installproxy: InstallationProxyClientHandle?
 		
-		try await Task.detached(priority: .utility) {
+		// The user is watching the progress: .utility is slowed down by iOS.
+		try await Task.detached(priority: .userInitiated) {
 			guard FileManager.default.fileExists(atPath: HeartbeatManager.pairingFile()) else {
 				throw IDeviceSwiftError(message: "Missing Pairing")
 			}
@@ -98,30 +99,7 @@ public class InstallationProxy: Identifiable, ObservableObject {
 				throw IDeviceSwiftError(message: "Missing File Handle")
 			}
 			
-			let data = try Data(contentsOf: url)
-			let totalSize = data.count
-			let chunkSize = 64 * 1024 * 1024 // 67mb
-			var totalBytesWritten = 0
-			
-			guard let rawBuffer = data.withUnsafeBytes({ $0.baseAddress })?.assumingMemoryBound(to: UInt8.self) else {
-				throw IDeviceSwiftError(message: "Error writing to AFC")
-			}
-			
-			while totalBytesWritten < totalSize {
-				let bytesLeft = totalSize - totalBytesWritten
-				let bytesToWrite = min(chunkSize, bytesLeft)
-				let writePtr = rawBuffer.advanced(by: totalBytesWritten)
-				
-				let result = afc_file_write(fileHandle, writePtr, bytesToWrite)
-				if result != nil {
-					throw IDeviceSwiftError(result)
-				}
-				
-				totalBytesWritten += bytesToWrite
-				
-				let progress = Double(totalBytesWritten) / Double(totalSize)
-				try await self._updateUploadProgress(with: progress)
-			}
+			try await self._upload(url, to: fileHandle)
 			
 			print(2)
 			
@@ -186,6 +164,41 @@ public class InstallationProxy: Identifiable, ObservableObject {
 			try await self._updateStatus(with: .completed(.success(())))
 		}.value
 	}
+	
+	/// Sends the package a few MB at a time. It used to be read whole into
+	/// memory first, and the progress only moved every 64 MB.
+	///
+	/// `nonisolated`: `@ObservedObject` puts this class on the main actor, and
+	/// the writes below block their thread.
+	nonisolated private func _upload(_ url: URL, to fileHandle: AfcFileHandle) async throws {
+		let file = try FileHandle(forReadingFrom: url)
+		defer { try? file.close() }
+		let totalSize = try file.seekToEnd()
+		try file.seek(toOffset: 0)
+		
+		let start = Date()
+		var sent: UInt64 = 0
+		while sent < totalSize {
+			let count: Int = try autoreleasepool {
+				guard let chunk = try file.read(upToCount: Self._uploadChunkSize), !chunk.isEmpty else {
+					throw IDeviceSwiftError(message: "The package ended early")
+				}
+				let result = chunk.withUnsafeBytes { raw in
+					afc_file_write(fileHandle, raw.bindMemory(to: UInt8.self).baseAddress, raw.count)
+				}
+				guard result == nil else { throw IDeviceSwiftError(result) }
+				return chunk.count
+			}
+			sent += UInt64(count)
+			try await _updateUploadProgress(with: Double(sent) / Double(totalSize))
+		}
+		
+		let seconds = max(Date().timeIntervalSince(start), 0.001)
+		let megabytes = Double(totalSize) / 1_000_000
+		print(String(format: "[Install] Payload: %.0f MB in %.1f s (%.0f MB/s) with idevice", megabytes, seconds, megabytes / seconds))
+	}
+	
+	nonisolated private static let _uploadChunkSize = 4 * 1024 * 1024
 	
 	private func _updateStatus(with status: InstallerStatusViewModel.InstallerStatus) async throws {
 		await MainActor.run {
