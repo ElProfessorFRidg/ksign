@@ -44,7 +44,9 @@ for info in archive.infolist():
     path = os.path.join(parent, info.filename[len("Payload/"):]).rstrip("/")
     mode = os.lstat(path).st_mode
     assert info.external_attr >> 16 == mode, ("mode", info.filename)
-    assert info.compress_type == zipfile.ZIP_STORED, ("method", info.filename)
+    # Only packages compressed on purpose ("level" in the name) may be deflated.
+    stored = info.compress_type == zipfile.ZIP_STORED
+    assert stored or ("level" in os.path.basename(ipa) and info.compress_type == zipfile.ZIP_DEFLATED), ("method", info.filename)
     if stat.S_ISLNK(mode):
         assert archive.read(info) == os.readlink(path).encode(), ("link", info.filename)
     elif stat.S_ISREG(mode):

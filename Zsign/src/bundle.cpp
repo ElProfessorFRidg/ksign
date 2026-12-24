@@ -807,6 +807,19 @@ bool ZBundle::SignFolder(ZSignAsset* pSignAsset,
 		}
 	}
 
+	// iOS reads SHA-256 code directories since iOS 11. As Apple's codesign does,
+	// the SHA-1 one is only made for apps that open on an older version.
+	jvalue jvMain;
+	jvMain.read_plist_from_file("%s/Info.plist", m_strAppFolder.c_str());
+	if (jvMain.has("MinimumOSVersion") && atoi(jvMain["MinimumOSVersion"].as_cstr()) >= 11) {
+		pSignAsset->m_bSHA256Only = true;
+		if (m_pSignAssets) {
+			for (ZSignAsset& asset : *m_pSignAssets) {
+				asset.m_bSHA256Only = true;
+			}
+		}
+	}
+
 	ZFile::RemoveFileV("%s/embedded.mobileprovision", m_strAppFolder.c_str());
 	if (!pSignAsset->m_strProvData.empty()) {
 		if (bRemoveProvision) {

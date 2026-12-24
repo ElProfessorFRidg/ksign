@@ -578,14 +578,20 @@ bool ZSign::SlotBuildCodeDirectory(bool bAlternate,
 		uint8_t* pSlots = (uint8_t*)&strOutput[sSlots];
 		ZParallel::For((uCodeSlots + uPart - 1) / uPart, [&](size_t part) {
 			uint32_t uEnd = min(uCodeSlots, (uint32_t)(part + 1) * uPart);
-			for (uint32_t i = (uint32_t)part * uPart; i < uEnd; i++) {
-				const uint8_t* pPage = pCodeBase + (size_t)uPageSize * i;
-				uint32_t uSize = (i < uPages) ? uPageSize : uRemain;
-				if (bSHA1) {
-					ZSHA::Digest1(pPage, uSize, pSlots + (size_t)i * uHashSize);
-				} else {
-					ZSHA::Digest256(pPage, uSize, pSlots + (size_t)i * uHashSize);
-				}
+			uint32_t uBegin = (uint32_t)part * uPart;
+			const uint8_t* pPart = pCodeBase + (size_t)uPageSize * uBegin;
+			size_t sPart = min((size_t)uCodeLength, (size_t)uPageSize * uEnd) - (size_t)uPageSize * uBegin;
+			uint8_t* pHashes = pSlots + (size_t)uBegin * uHashSize;
+			ZFile::WillRead(pPart, sPart);
+			if (!bSHA1) {
+				ZSHA::Pages256(pPart, sPart, uPageSize, pHashes);
+				return;
+			}
+			for (; sPart > 0; pHashes += uHashSize) {
+				size_t sSize = min(sPart, (size_t)uPageSize);
+				ZSHA::Digest1(pPart, sSize, pHashes);
+				pPart += sSize;
+				sPart -= sSize;
 			}
 		});
 	}
@@ -670,16 +676,17 @@ bool ZSign::SlotBuildCMSSignature(ZSignAsset* pSignAsset,
 	ZSHA::SHA256(strAltnateCodeDirectorySlot, strAltnateCodeDirectorySlot256);
 
 	size_t cdHashSize = strCodeDirectorySlotSHA1.size();
-	jvHashes["cdhashes"][0].assign_data(strCodeDirectorySlotSHA1.data(), cdHashSize);
-	jvHashes["cdhashes"][1].assign_data(strAltnateCodeDirectorySlot256.data(), cdHashSize);
+	if (strAltnateCodeDirectorySlot.empty()) {
+		// Only a SHA-256 code directory: its own hash is the only one to list.
+		ZSHA::SHA256(strCodeDirectorySlot, strAltnateCodeDirectorySlot256);
+		jvHashes["cdhashes"][0].assign_data(strAltnateCodeDirectorySlot256.data(), cdHashSize);
+	} else {
+		jvHashes["cdhashes"][0].assign_data(strCodeDirectorySlotSHA1.data(), cdHashSize);
+		jvHashes["cdhashes"][1].assign_data(strAltnateCodeDirectorySlot256.data(), cdHashSize);
+	}
 	jvHashes.style_write_plist(strCDHashesPlist);
 
 	string strCMSData;
-	// Several binaries are signed at the same time, but one CMS at a time:
-	// GenerateCMS crashes when run from two threads (ASN1_generate_nconf then
-	// returns NULL now and then). It is short, hashing is what takes long.
-	static mutex cmsMutex;
-	lock_guard<mutex> lock(cmsMutex);
 	if (!pSignAsset->GenerateCMS(strCodeDirectorySlot, strCDHashesPlist, strCodeDirectorySlotSHA1, strAltnateCodeDirectorySlot256, strCMSData)) {
 		return false;
 	}

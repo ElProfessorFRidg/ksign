@@ -8,6 +8,8 @@ without room for a signature) and a throwaway certificate, signs it, then:
 
 - recomputes from the files every hash that the signatures and CodeResources
   hold, and has openssl verify every CMS signature;
+- does the same for an app that needs iOS 15: like Apple's codesign, only
+  SHA-256 code directories are made then;
 - with OLD_ZSIGN, checks that both engines sign the same files the same way.
   The CMS part holds the time, so it can differ, and so do hashes of files
   that contain one: those are what the first point checks.
@@ -190,7 +192,7 @@ def directory(blob):
     }
 
 
-def verify_tree(app, work, verify_cms=True):
+def verify_tree(app, work, sha256_only=False):
     """Recomputes every hash of a signed app."""
     owners = {}
     for info in [*app.rglob("Info.plist")]:
@@ -208,8 +210,10 @@ def verify_tree(app, work, verify_cms=True):
             if not found:
                 continue
             code, blobs = found
-            check({0, 2, 5, 0x1000, 0x10000} <= set(blobs), f"{name}: blobs are missing: {sorted(blobs)}")
-            for slot in (0, 0x1000):
+            directories = (0,) if sha256_only else (0, 0x1000)
+            check({*directories, 2, 5, 0x10000} == set(blobs) - {7}, f"{name}: wrong blobs: {sorted(blobs)}")
+            check(directory(blobs[0])["hash"] is (hashlib.sha256 if sha256_only else hashlib.sha1), f"{name}: first directory")
+            for slot in directories:
                 cd = directory(blobs[slot])
                 digest = cd["hash"]
                 check(cd["limit"] == len(code), f"{name}: wrong code limit")
@@ -227,12 +231,18 @@ def verify_tree(app, work, verify_cms=True):
                     wanted[3] = digest((bundle_dir / "_CodeSignature/CodeResources").read_bytes()).digest()
                 for index, value in wanted.items():
                     check(cd["special"].get(index) == value, f"{name}: wrong special slot {index} in {slot:#x}")
-            if verify_cms:
-                (work / "cms").write_bytes(blobs[0x10000][8:])
-                (work / "cd").write_bytes(blobs[0])
-                done = subprocess.run(["openssl", "cms", "-verify", "-inform", "DER", "-in", work / "cms", "-binary",
-                                       "-content", work / "cd", "-noverify", "-out", os.devnull], capture_output=True)
-                check(done.returncode == 0, f"{name}: CMS: {done.stderr.decode()[-200:]}")
+            # What the CMS signs besides the first directory: the hash of each one.
+            cms, last = blobs[0x10000][8:], hashlib.sha256(blobs[directories[-1]]).digest()
+            check(bytes.fromhex("302d06096086480165030402010420") + last in cms, f"{name}: CMS: hash of the directory")
+            start = cms.find(b"<?xml")
+            listed = plistlib.loads(cms[start:cms.index(b"</plist>", start) + 8])["cdhashes"]
+            wanted = [last[:20]] if sha256_only else [hashlib.sha1(blobs[0]).digest(), last[:20]]
+            check(listed == wanted, f"{name}: CMS: cdhashes")
+            (work / "cms").write_bytes(cms)
+            (work / "cd").write_bytes(blobs[0])
+            done = subprocess.run(["openssl", "cms", "-verify", "-inform", "DER", "-in", work / "cms", "-binary",
+                                   "-content", work / "cd", "-noverify", "-out", os.devnull], capture_output=True)
+            check(done.returncode == 0, f"{name}: CMS: {done.stderr.decode()[-200:]}")
     for folder in sorted({*owners.values()}):
         resources = plistlib.loads((folder / "_CodeSignature/CodeResources").read_bytes())
         executable = plistlib.loads((folder / "Info.plist").read_bytes())["CFBundleExecutable"]
@@ -326,6 +336,16 @@ def main():
             count = verify_tree(app, work)
             print(f"{label}: {count} signatures checked, {len(failures)} problem(s)")
             signed.append(app)
+        # The same app for iOS 15 and later.
+        app = work / "ios15" / "Test.app"
+        shutil.copytree(source, app, symlinks=True)
+        info = plistlib.loads((app / "Info.plist").read_bytes())
+        (app / "Info.plist").write_bytes(plistlib.dumps({**info, "MinimumOSVersion": "15.0"}))
+        start = time.time()
+        subprocess.run([pathlib.Path(args[0]).resolve(), "-f", "-k", "key.pem", "-m", "test.mobileprovision",
+                        "-b", "com.example.renamed", app], cwd=work, capture_output=True, check=True)
+        print(f"iOS 15 app: signed in {time.time() - start:.2f} s, "
+              f"{verify_tree(app, work, sha256_only=True)} signatures checked, {len(failures)} problem(s)")
         if len(signed) == 2:
             compare_trees(signed[1], signed[0])
             print(f"compared with upstream, {len(failures)} problem(s)")

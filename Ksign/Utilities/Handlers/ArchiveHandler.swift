@@ -7,7 +7,6 @@
 
 import Foundation
 import UIKit.UIApplication
-import Zip
 import SwiftUI
 import IDeviceSwift
 
@@ -106,22 +105,10 @@ final class ArchiveHandler: NSObject {
 		switch format {
 		case .streamable:
 			try IPAPacker.pack(manifest, to: package, streamable: true, progress: progress)
-		case .zip(level: 0):
-			try IPAPacker.pack(manifest, to: package, progress: progress)
 		case .zip(let level):
-			// Compressed packages still go through Zip's deflate.
-			let payloadUrl = workDir.appendingPathComponent("Payload")
-			try fileManager.createDirectoryIfNeeded(at: payloadUrl)
-			try fileManager.cloneItem(at: appUrl, to: payloadUrl.appendingPathComponent(appUrl.lastPathComponent))
-			let zipUrl = workDir.appendingPathComponent("Archive.zip")
-			try Zip.zipFiles(
-				paths: [payloadUrl],
-				zipFilePath: zipUrl,
-				password: nil,
-				compression: ZipCompression.allCases[min(level, ZipCompression.allCases.count - 1)],
-				progress: progress
-			)
-			try fileManager.moveItem(at: zipUrl, to: package)
+			// ZipCompression: none, fastest, default, smallest.
+			let levels = [0, 1, 6, 9]
+			try IPAPacker.pack(manifest, to: package, level: levels[min(max(level, 0), levels.count - 1)], progress: progress)
 		}
 		
 		// The temporary folder is on the same volume: a rename, not a copy.

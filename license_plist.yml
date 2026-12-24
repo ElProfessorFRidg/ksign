@@ -21,6 +21,9 @@ manual:
   - name: "Zsign"
     file: "Zsign/LICENSE"
 
+  - name: "libdeflate"
+    file: "LICENSE_LIBDEFLATE"
+
   - name: "LiveContainer"
     file: "LICENSE_LC"
     

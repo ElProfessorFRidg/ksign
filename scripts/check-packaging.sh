@@ -3,18 +3,21 @@ set -euo pipefail
 CHECK_DIR=$(mktemp -d)
 trap 'rm -rf "$CHECK_DIR"' EXIT
 
-# The app's packer and CRC code, compiled as in the app (C through a bridging header).
-xcrun clang -O2 -c Ksign/Utilities/Packaging/KSCRC32.c -o "$CHECK_DIR/KSCRC32.o"
+# The app's packer and C code, compiled as in the app (through a bridging header).
+P="$PWD/Ksign/Utilities/Packaging"
+(cd "$CHECK_DIR" && xcrun clang -O3 -w -c "$P"/libdeflate/lib/*.c && xcrun clang -O3 -w -c "$P"/libdeflate/lib/arm/cpu_features.c -o arm.o \
+  && xcrun clang -O3 -w -c "$P"/libdeflate/lib/x86/cpu_features.c -o x86.o && xcrun clang -O3 -c "$P"/KSCRC32.c "$P"/KSDeflate.c)
+printf '#include "%s/KSCRC32.h"\n#include "%s/KSDeflate.h"\n' "$P" "$P" > "$CHECK_DIR/bridge.h"
 xcrun swiftc -O -swift-version 5 -parse-as-library \
-  -import-objc-header Ksign/Utilities/Packaging/KSCRC32.h \
+  -import-objc-header "$CHECK_DIR/bridge.h" \
   Ksign/Utilities/Packaging/IPAPacker.swift \
   scripts/PackagingChecks.swift \
-  "$CHECK_DIR/KSCRC32.o" -lz \
+  "$CHECK_DIR"/*.o -lz \
   -o "$CHECK_DIR/packaging-checks"
 "$CHECK_DIR/packaging-checks" "$CHECK_DIR/work"
 
 APP="$CHECK_DIR/work/Check App.app"
-for IPA in plain streamable zip64; do
+for IPA in plain streamable zip64 level1 level6 level9 zip64-level6; do
   unzip -tq "$CHECK_DIR/work/$IPA.ipa"
   python3 scripts/verify_ipa.py "$CHECK_DIR/work/$IPA.ipa" "$APP"
 done

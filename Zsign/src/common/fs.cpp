@@ -72,6 +72,15 @@ void* ZFile::MapFile(const char* path, size_t offset, size_t size, size_t* psize
 	return base;
 }
 
+void ZFile::WillRead(const void* data, size_t size)
+{
+#ifndef _WIN32
+	static const uintptr_t uPage = (uintptr_t)sysconf(_SC_PAGESIZE);
+	uintptr_t uStart = (uintptr_t)data / uPage * uPage;
+	madvise((void*)uStart, (uintptr_t)data + size - uStart, MADV_WILLNEED);
+#endif
+}
+
 bool ZFile::UnmapFile(void* base, size_t size)
 {
 #ifdef _WIN32

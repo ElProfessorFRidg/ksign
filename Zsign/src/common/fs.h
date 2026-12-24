@@ -36,6 +36,9 @@ public:
 	static string	GetRealPathV(const char* szPath, ...);
 	static void*	MapFile(const char* path, size_t offset, size_t size, size_t* psize, bool ro);
 	static bool		UnmapFile(void* base, size_t size);
+	// Has the system read this part of a mapping ahead, in large requests,
+	// instead of one page at each access.
+	static void		WillRead(const void* data, size_t size);
 	static bool		IsPathSuffix(const string& strPath, const char* suffix);
 	static const char* GetTempFolder();
 	static bool		EnumFolder(const char* szFolder, bool bRecursive, enum_folder_callback filter, enum_folder_callback callback);

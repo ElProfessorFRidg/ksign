@@ -1,5 +1,6 @@
 #include "sha.h"
 #include "base64.h"
+#include "sha256x2.h"
 
 #ifdef __APPLE__
 
@@ -51,6 +52,25 @@ void ZSHA::Digest256(const uint8_t* data, size_t size, uint8_t* hash)
 }
 
 #endif
+
+void ZSHA::Pages256(const uint8_t* data, size_t size, size_t page, uint8_t* hashes)
+{
+#ifdef ZSIGN_SHA256_X2
+	while (size >= 2 * page) {
+		SHA256x2(data, data + page, page, hashes, hashes + 32);
+		data += 2 * page;
+		size -= 2 * page;
+		hashes += 64;
+	}
+#endif
+	while (size > 0) {
+		size_t part = min(size, page);
+		Digest256(data, part, hashes);
+		data += part;
+		size -= part;
+		hashes += 32;
+	}
+}
 
 bool ZSHA::SHA1(uint8_t* data, size_t size, string& strOutput)
 {
@@ -114,6 +134,7 @@ bool ZSHA::SHAFile(const char* szFile, string& strSHA1, string& strSHA256)
 		sSize = 0;
 	}
 	if (sSize >= 1024 * 1024) { // worth another core
+		ZFile::WillRead(pBase, sSize);
 		ZParallel::For(2, [&](size_t i) {
 			if (0 == i) {
 				ZSHA::SHA1(pBase, sSize, strSHA1);

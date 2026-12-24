@@ -109,7 +109,11 @@ jobs:
       - name: Check IPA extractor
         run: |
           P=Ksign/Utilities/Packaging
-          xcrun clang -O2 -Wall -Wextra -Werror -std=gnu11 -I$P scripts/unzip_check.c $P/KSUnzip.c $P/KSCRC32.c -lz -o "$RUNNER_TEMP/unzip-check"
+          L="$RUNNER_TEMP/libdeflate"; mkdir -p "$L"
+          for f in $P/libdeflate/lib/*.c $P/libdeflate/lib/*/*.c; do
+            xcrun clang -O3 -w -c "$f" -o "$L/$(echo "$f" | tr / _).o"
+          done
+          xcrun clang -O2 -Wall -Wextra -Werror -std=gnu11 -I$P scripts/unzip_check.c $P/KSUnzip.c $P/KSCRC32.c "$L"/*.o -lz -o "$RUNNER_TEMP/unzip-check"
           python3 scripts/unzip_checks.py "$RUNNER_TEMP/unzip-check"
 
       - name: Check chunked downloads
@@ -141,6 +145,8 @@ jobs:
           (cd "$O" && xcrun clang -O2 -w -I"$GITHUB_WORKSPACE"/Zsign/src{,/third-party/zlib} -c "$GITHUB_WORKSPACE"/Zsign/src/third-party/zlib/*.c "$GITHUB_WORKSPACE"/Zsign/src/third-party/minizip/{ioapi,zip,unzip}.c)
           xcrun clang++ "$O"/*.o -L"$SSL/lib" -lssl -lcrypto -framework CoreFoundation -framework Security -o "$O/zsign"
           PATH="$SSL/bin:$PATH" python3 scripts/zsign_checks.py "$O/zsign"
+          xcrun clang++ -std=c++17 -O3 -Wall -Wextra -Werror -IZsign/src/common scripts/sha256x2_check.cpp Zsign/src/common/sha256x2.cpp -o "$O/sha256x2-check"
+          "$O/sha256x2-check"
 
       - name: Check license files
         run: |

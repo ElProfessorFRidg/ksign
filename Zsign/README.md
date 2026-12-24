@@ -10,6 +10,10 @@ What differs from upstream:
 
 - hashing uses CommonCrypto on Apple systems (the OpenSSL package is built
   without assembly, so it never uses the SHA instructions of the chip);
+- pages are hashed two at a time on ARM (`src/common/sha256x2.cpp`);
+- apps that need iOS 11 or later only get SHA-256 code directories, as with
+  Apple's codesign, and the CMS then lists the hash of that directory;
+- CMS signatures can be made from several threads;
 - page hashes, files to list in `CodeResources` and independent binaries are
   handled on all cores (`src/common/parallel.cpp`);
 - the executable of a nested bundle is signed once, not once as a file and

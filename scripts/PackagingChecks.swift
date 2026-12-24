@@ -22,6 +22,8 @@ struct PackagingChecks {
         }
         try Data(repeating: 0xCF, count: 3_000_000).write(to: app.appendingPathComponent("Check"))
         chmod(app.appendingPathComponent("Check").path, 0o755)
+        // Compressible, over several parts.
+        try Data((0..<3_500_000).map { UInt8(truncatingIfNeeded: ($0 / 7) ^ ($0 >> 9)) }).write(to: app.appendingPathComponent("text.bin"))
         try Data("a".utf8).write(to: app.appendingPathComponent("Frameworks/A.framework/A"))
         try Data("été".utf8).write(to: app.appendingPathComponent("fr.lproj/Écran été.strings"))
         try fileManager.createSymbolicLink(atPath: app.appendingPathComponent("link").path, withDestinationPath: "Frameworks/A.framework/A")
@@ -42,8 +44,10 @@ struct PackagingChecks {
             let first = bytes.withUnsafeBytes { ks_crc32(0, $0.baseAddress, half) }
             let joined = bytes.withUnsafeBytes { ks_crc32(first, $0.baseAddress! + half, size - half) }
             precondition(joined == reference, "Chained CRC-32 differs for \(size) bytes")
+            let second = bytes.withUnsafeBytes { ks_crc32(0, $0.baseAddress! + half, size - half) }
+            precondition(ks_crc32_combine(first, second, UInt64(size - half)) == reference, "Combined CRC-32 differs for \(size) bytes")
         }
-        print("CRC-32: equal to the bitwise reference, single and chained.")
+        print("CRC-32: equal to the bitwise reference, single, chained and combined.")
 
         let manifest = try IPAPacker.scan(app: app)
         try IPAPacker.pack(manifest, to: root.appendingPathComponent("plain.ipa"))
@@ -53,10 +57,21 @@ struct PackagingChecks {
         // Laid out for iOS to extract it while it downloads it.
         try IPAPacker.pack(manifest, to: root.appendingPathComponent("streamable.ipa"), streamable: true)
 
+        // Compressed on all cores, in parts of 1 MB that are joined.
+        for level in [1, 6, 9] {
+            var last = 0.0
+            try IPAPacker.pack(manifest, to: root.appendingPathComponent("level\(level).ipa"), level: level) { value in
+                precondition(value >= last && value <= 1, "Progress went backwards")
+                last = value
+            }
+            precondition(last == 1, "Progress did not end at 1")
+        }
+
         // Same app with every size and offset written as ZIP64. The streamable
         // layout has no ZIP64 sizes: it must fall back to the plain one.
         IPAPacker.zip64Limit = 1000
         try IPAPacker.pack(manifest, to: root.appendingPathComponent("zip64.ipa"))
+        try IPAPacker.pack(manifest, to: root.appendingPathComponent("zip64-level6.ipa"), level: 6)
         try IPAPacker.pack(manifest, to: root.appendingPathComponent("fallback.ipa"), streamable: true)
         precondition(
             FileManager.default.contentsEqual(

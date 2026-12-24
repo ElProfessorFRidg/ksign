@@ -50,6 +50,7 @@ let package = Package(
 				"src/common/log.cpp",
 				"src/common/parallel.cpp",
 				"src/common/sha.cpp",
+				"src/common/sha256x2.cpp",
 				"src/common/timer.cpp",
 				"src/common/util.cpp"
 			],
@@ -57,7 +58,9 @@ let package = Package(
 			cxxSettings: [
 				.headerSearchPath("src"),
 				.headerSearchPath("src/common"),
-				.unsafeFlags(["-std=c++17"])
+				.unsafeFlags(["-std=c++17"]),
+				// Release builds of packages use -Os.
+				.unsafeFlags(["-O3"], .when(configuration: .release))
 			],
 			linkerSettings: [
 				.linkedFramework("OpenSSL"),

@@ -9,6 +9,8 @@ public:
 	// Raw digests, 20 and 32 bytes, written to `hash`.
 	static void Digest1(const uint8_t* data, size_t size, uint8_t* hash);
 	static void Digest256(const uint8_t* data, size_t size, uint8_t* hash);
+	// One SHA-256 (32 bytes) per page of `page` bytes, the last can be shorter.
+	static void Pages256(const uint8_t* data, size_t size, size_t page, uint8_t* hashes);
 
 	static bool SHA1(uint8_t* data, size_t size, string& strOutput);
 	static bool SHA1(const string& strData, string& strOutput);
