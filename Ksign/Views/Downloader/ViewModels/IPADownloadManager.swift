@@ -50,9 +50,14 @@ class IPADownloadManager: NSObject, ObservableObject {
         
         
         let activeDownloads = downloadItems.filter { !$0.isFinished }
-        downloadItems.removeAll()
-        
-        downloadItems.append(contentsOf: activeDownloads)
+        // A file keeps its identity from one read to the next. With new ones,
+        // every row was deleted and inserted again each time an app was
+        // downloaded or imported, even in the middle of another change.
+        let knownIDs = Dictionary(
+            downloadItems.filter(\.isFinished).map { ($0.localPath.lastPathComponent, $0.id) },
+            uniquingKeysWith: { first, _ in first }
+        )
+        var items = activeDownloads
         
         do {
             try fileManager.createDirectoryIfNeeded(at: downloadDirectory)
@@ -65,10 +70,12 @@ class IPADownloadManager: NSObject, ObservableObject {
                         continue
                     }
                     
-                    let attributes = try fileManager.attributesOfItem(atPath: fileURL.path)
+                    // Deleted since the folder was listed: the others still count.
+                    guard let attributes = try? fileManager.attributesOfItem(atPath: fileURL.path) else { continue }
                     let fileSize = attributes[.size] as? Int64 ?? 0
                     
                     let item = DownloadItem(
+                        id: knownIDs[fileURL.lastPathComponent] ?? UUID(),
                         title: fileURL.lastPathComponent,
                         url: fileURL,
                         localPath: fileURL,
@@ -77,13 +84,15 @@ class IPADownloadManager: NSObject, ObservableObject {
                         totalBytes: fileSize,
                         bytesDownloaded: fileSize
                     )
-                    downloadItems.append(item)
+                    items.append(item)
                 }
             }
             
         } catch {
             print("Failed to load downloaded IPAs: \(error)")
         }
+        // Once: the list went through "empty" at each read before.
+        downloadItems = items
     }
     
     func startDownload(url: URL, filename: String) {

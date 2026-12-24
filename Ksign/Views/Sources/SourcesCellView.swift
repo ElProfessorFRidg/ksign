@@ -21,7 +21,9 @@ struct SourcesCellView: View {
 			iconUrl: source.iconURL
 		)
 		.swipeActions {
-			_actions(for: source)
+			SwipeActions.delete {
+				Storage.shared.deleteSource(for: source)
+			}
 			_contextActions(for: source)
 		}
 		.contextMenu {

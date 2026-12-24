@@ -95,7 +95,9 @@ struct LibraryCellView: View {
 		}
 		.swipeActions {
 			if !isEditing {
-				_actions(for: app)
+				SwipeActions.delete {
+					Storage.shared.deleteApp(for: app)
+				}
 			}
 		}
 		.contextMenu {

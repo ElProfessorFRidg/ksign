@@ -42,7 +42,7 @@ struct BulkInstallRequestView: View {
 		NBNavigationView(.localized("Install"), displayMode: .inline) {
 			List {
 				NBSection(.localized("Signed Apps"), secondary: request.apps.count.description) {
-					ForEach(request.apps, id: \.uuid) { app in
+					ForEach(request.apps, id: \.self) { app in
 						_row(app)
 					}
 				}

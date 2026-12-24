@@ -8,7 +8,8 @@
 import SwiftUI
 
 struct DownloadItem: Identifiable {
-    let id = UUID()
+    /// Given again when the folder is read again: see `loadDownloadedIPAs`.
+    var id = UUID()
     let title: String
     let url: URL
     let localPath: URL

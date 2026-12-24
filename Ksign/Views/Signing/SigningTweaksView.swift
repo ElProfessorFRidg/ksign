@@ -178,7 +178,7 @@ extension SigningTweaksView {
 			}
 		}
 		.swipeActions(edge: .trailing, allowsFullSwipe: true) {
-			Button(role: .destructive) {
+			SwipeActions.delete {
 				if isFromOptions {
 					FileManager.default.deleteStored(tweak) { url in
 						if let index = options.injectionFiles.firstIndex(where: { $0 == url }) {
@@ -198,8 +198,6 @@ extension SigningTweaksView {
 						print("Error deleting tweak: \(error)")
 					}
 				}
-			} label: {
-				Label(.localized("Delete"), systemImage: "trash")
 			}
 		}
 	}

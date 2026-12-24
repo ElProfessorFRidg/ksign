@@ -13,12 +13,10 @@ struct FileUIHelpers {
     
     @ViewBuilder
     static func swipeActions(for file: FileItem, viewModel: FilesViewModel) -> some View {
-        Button(role: .destructive) {
+        SwipeActions.delete {
             withAnimation {
                 viewModel.deleteFile(file)
             }
-        } label: {
-            Label(String(localized: "Delete"), systemImage: "trash")
         }
         
         Button {

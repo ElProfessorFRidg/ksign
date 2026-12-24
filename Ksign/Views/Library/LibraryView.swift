@@ -86,7 +86,10 @@ struct LibraryView: View {
 							.localized("Downloaded Apps"),
 							secondary: _filteredImportedApps.count.description
 						) {
-							ForEach(_filteredImportedApps, id: \.uuid) { app in
+							// By object, not by `uuid`: Core Data empties the
+							// properties of a deleted app, and the list no longer
+							// recognized the row it had to remove.
+							ForEach(_filteredImportedApps, id: \.self) { app in
 								LibraryCellView(
 									app: app,
 									selectedInfoAppPresenting: $_selectedInfoAppPresenting,
@@ -103,7 +106,7 @@ struct LibraryView: View {
 							.localized("Signed Apps"),
 							secondary: _filteredSignedApps.count.description
 						) {
-							ForEach(_filteredSignedApps, id: \.uuid) { app in
+							ForEach(_filteredSignedApps, id: \.self) { app in
 								LibraryCellView(
 									app: app,
 									selectedInfoAppPresenting: $_selectedInfoAppPresenting,
