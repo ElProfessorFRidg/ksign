@@ -1,0 +1,72 @@
+# Temporary: measures what limits the server install method on Apple's stack.
+name: Install bench
+on:
+  push:
+    branches: [ "claude/serene-hawking-mt9ei6" ]
+permissions:
+  contents: read
+jobs:
+  extract:
+    runs-on: macos-26
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - run: bash scripts/check-packaging.sh
+      - name: Realistic app
+        if: always()
+        run: |
+          W=$RUNNER_TEMP/real; APP=$W/Payload/Big.app; mkdir -p $APP
+          python3 - "$APP" <<'P'
+          import os, sys
+          app = sys.argv[1]
+          for i in range(6000):
+              d = f"{app}/r{i % 150}.bundle"; os.makedirs(d, exist_ok=True)
+              open(f"{d}/{i}.dat", "wb").write(os.urandom(12000))
+          for i in range(8):
+              open(f"{app}/lib{i}.dylib", "wb").write(os.urandom(55_000_000))
+          P
+          xcrun clang -O2 -c Ksign/Utilities/Packaging/KSCRC32.c -o $W/crc.o
+          cat > $W/main.swift <<'P'
+          import Foundation
+          let m = try IPAPacker.scan(app: URL(fileURLWithPath: CommandLine.arguments[1]))
+          for s in [false, true] {
+            let t = Date()
+            try IPAPacker.pack(m, to: URL(fileURLWithPath: CommandLine.arguments[2] + (s ? "/streamable.ipa" : "/plain.ipa")), streamable: s)
+            print("packed", s, Date().timeIntervalSince(t))
+          }
+          P
+          xcrun swiftc -O -swift-version 5 -import-objc-header Ksign/Utilities/Packaging/KSCRC32.h Ksign/Utilities/Packaging/IPAPacker.swift $W/main.swift $W/crc.o -lz -o $W/pack
+          $W/pack $APP $W
+          xcrun clang -fobjc-arc -framework Foundation scripts/streaming_zip_check.m -o $W/check
+          for i in 1 2 3; do
+            sync; rm -rf $W/a $W/b $W/c
+            taskpolicy -c utility $W/check $W/plain.ipa $W/a passthrough || true
+            ( time taskpolicy -c utility ditto -x -k $W/plain.ipa $W/c ) 2>&1 | grep real
+            taskpolicy -c utility $W/check $W/streamable.ipa $W/b stream || true
+          done
+          diff -r $W/b/Payload $W/Payload && echo identical
+  transfer:
+    runs-on: macos-26
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          cd bench-tmp
+          swift build -c release 2>&1 | tail -5
+          openssl req -x509 -newkey rsa:2048 -nodes -keyout key.pem -out crt.pem -days 2 -subj /CN=localhost -addext subjectAltName=DNS:localhost
+          head -c 525000000 /dev/urandom > big.bin
+          B=.build/release
+          $B/srv $PWD/big.bin 8471 1 1 128 > a.log 2>&1 &
+          $B/srv $PWD/big.bin 8472 1 1 2048 x > b.log 2>&1 &
+          $B/srv $PWD/big.bin 8473 0 1 2048 x > c.log 2>&1 &
+          $B/srv $PWD/big.bin 8474 1 1 512 x > d.log 2>&1 &
+          sleep 3
+          sysctl machdep.cpu.brand_string hw.ncpu net.inet.tcp.sendspace net.inet.tcp.recvspace net.inet.tcp.autorcvbufmax net.inet.tcp.autosndbufmax
+          for r in 1 2; do
+            echo "https 128K (Vapor)"; taskpolicy -c utility $B/client https://localhost:8471/a 3
+            echo "https 2M (Ksign)"; taskpolicy -c utility $B/client https://localhost:8472/a 3
+            echo "http 2M"; taskpolicy -c utility $B/client http://localhost:8473/a 3
+            echo "https 512K"; taskpolicy -c utility $B/client https://localhost:8474/a 3
+          done
+          grep -h new b.log c.log d.log
+          kill $(jobs -p)
