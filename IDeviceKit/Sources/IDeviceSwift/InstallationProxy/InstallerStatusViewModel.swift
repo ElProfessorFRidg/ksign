@@ -28,11 +28,7 @@ public class InstallerStatusViewModel: ObservableObject {
 	public var isIDevice: Bool
 	
 	public var overallProgress: Double {
-		if isIDevice {
-			(installProgress + uploadProgress + packageProgress) / 3.0
-		} else {
-			(installProgress + packageProgress) / 2.0
-		}
+		(installProgress + uploadProgress + packageProgress) / 3.0
 	}
 	
 	public var isCompleted: Bool {

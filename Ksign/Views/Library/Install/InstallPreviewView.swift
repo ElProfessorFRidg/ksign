@@ -105,25 +105,26 @@ struct InstallPreviewView: View {
             case .completed, .broken(_):
                 progressTask?.cancel()
                 progressTask = nil
-                BackgroundAudioManager.shared.stop()
+                BackgroundAudioManager.shared.stop(for: installer.id.uuidString)
             default:
                 break
             }
 		}
 		.onAppear(perform: _install)
 		.onAppear {
-			BackgroundAudioManager.shared.start()
+			BackgroundAudioManager.shared.start(for: installer.id.uuidString)
 		}
 		.onDisappear {
             progressTask?.cancel()
             progressTask = nil
-			BackgroundAudioManager.shared.stop()
+			BackgroundAudioManager.shared.stop(for: installer.id.uuidString)
 		}
 	}
 	
 	@ViewBuilder
 	private func _status() -> some View {
 		Label(viewModel.statusLabel, systemImage: viewModel.statusImage)
+			.monospacedDigit()
 			.padding()
 			.labelStyle(.titleAndIcon)
 			.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)

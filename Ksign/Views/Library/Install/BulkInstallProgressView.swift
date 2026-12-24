@@ -65,19 +65,19 @@ struct BulkInstallProgressView: View {
             case .completed, .broken(_):
                 progressTask?.cancel()
                 progressTask = nil
-                BackgroundAudioManager.shared.stop()
+                BackgroundAudioManager.shared.stop(for: installer.id.uuidString)
             default:
                 break
             }
         }
         .onAppear(perform: _install)
         .onAppear {
-            BackgroundAudioManager.shared.start()
+            BackgroundAudioManager.shared.start(for: installer.id.uuidString)
         }
         .onDisappear {
             progressTask?.cancel()
             progressTask = nil
-            BackgroundAudioManager.shared.stop()
+            BackgroundAudioManager.shared.stop(for: installer.id.uuidString)
         }
     }
     

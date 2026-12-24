@@ -90,21 +90,31 @@ class ServerInstaller: Identifiable, ObservableObject {
 					return Response(status: .notFound)
 				}
 				
+				// HEAD only asks for the size: nothing is being sent.
+				guard req.method == .GET else {
+					return req.fileio.streamFile(at: packageUrl.path)
+				}
+				
 				self._updateStatus(.sendingPayload)
 				
 				// 2 MB reads instead of Vapor's 128 KB: measured with this Vapor
 				// version over local HTTPS, a 525 MB package goes out in 0.35 s
 				// instead of 0.55 s (Linux x86), fewer hops between threads.
-				return req.fileio.streamFile(
-					at: packageUrl.path,
-					chunkSize: 2 * 1024 * 1024
+				return PayloadSender.response(
+					for: req,
+					path: packageUrl.path,
+					chunkSize: 2 * 1024 * 1024,
+					progress: { self._updateUploadProgress($0) }
 				) { result in
-                    switch result {
-                    case .success:
-                        self._updateStatus(.installing)
-                    case .failure(let error):
-                        self._updateStatus(.broken(error))
-                    }
+					switch result {
+					case .success(let report):
+						if let report { print("[Install] Payload: \(report.summary)") }
+						self._updateUploadProgress(1)
+						self._updateStatus(.installing)
+					case .failure(let error):
+						print("[Install] Payload stopped: \(error)")
+						self._updateStatus(.broken(error))
+					}
 				}
 			case "/install":
 				var headers = HTTPHeaders()
@@ -127,6 +137,12 @@ class ServerInstaller: Identifiable, ObservableObject {
     private func _updateStatus(_ newStatus: InstallerStatusViewModel.InstallerStatus) {
 		DispatchQueue.main.async {
 			self.viewModel.status = newStatus
+		}
+	}
+	
+	private func _updateUploadProgress(_ progress: Double) {
+		DispatchQueue.main.async {
+			self.viewModel.uploadProgress = progress
 		}
 	}
 		

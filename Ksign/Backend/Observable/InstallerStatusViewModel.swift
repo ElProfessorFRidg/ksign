@@ -27,7 +27,10 @@ extension InstallerStatusViewModel {
 		case .none: return "Packaging"
 		case .ready: return "Ready"
 		case .sendingManifest: return "Sending Manifest"
-		case .sendingPayload: return "Sending Payload"
+		case .sendingPayload:
+			return uploadProgress > 0
+				? "Sending Payload \(Int(uploadProgress * 100))%"
+				: "Sending Payload"
 		case .installing: return "Installing"
 		case .completed: return "Completed"
 		case .broken: return "Error"
