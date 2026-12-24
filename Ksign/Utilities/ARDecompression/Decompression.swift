@@ -8,20 +8,26 @@
 
 import Foundation
 import SWCompression
-import Compression
+
+/// The function that decompresses a file with this extension. The system's
+/// decoder comes first for the two usual formats: SWCompression is written in
+/// Swift and took many seconds on a large tweak. It still handles the rest, and
+/// anything the system refuses, so a damaged file gives the same error as before.
+func decompressor(for fileExtension: String) -> ((Data) throws -> Data)? {
+	switch fileExtension {
+	case "xz": return { data in try SystemDecompression.xz(data) ?? XZArchive.unarchive(archive: data) }
+	case "gz": return { data in try SystemDecompression.gzip(data) ?? GzipArchive.unarchive(archive: data) }
+	case "lzma": return { data in try LZMA.decompress(data: data) }
+	case "bz2": return { data in try BZip2.decompress(data: data) }
+	default: return nil
+	}
+}
 
 func extractFile(at fileURL: inout URL) throws {
 	let fileExtension = fileURL.pathExtension.lowercased()
 	let fileManager = FileManager.default
 	
-	let decompressors: [String: (Data) throws -> Data] = [
-		"xz": XZArchive.unarchive,
-		"lzma": LZMA.decompress,
-		"bz2": BZip2.decompress,
-		"gz": GzipArchive.unarchive
-	]
-	
-	if let decompressor = decompressors[fileExtension] {
+	if let decompressor = decompressor(for: fileExtension) {
 		let outputURL = fileURL.deletingPathExtension()
 		try decompressor(Data(contentsOf: fileURL)).write(to: outputURL)
 		fileURL = outputURL
@@ -29,7 +35,7 @@ func extractFile(at fileURL: inout URL) throws {
 	}
 	
 	if fileExtension == "tar" {
-		let tarData = try Data(contentsOf: fileURL)
+		let tarData = try Data(contentsOf: fileURL, options: .mappedIfSafe)
 		let tarContainer = try TarContainer.open(container: tarData)
 		
 		let extractionDirectory = fileURL.deletingLastPathComponent().appendingPathComponent(UUID().uuidString)

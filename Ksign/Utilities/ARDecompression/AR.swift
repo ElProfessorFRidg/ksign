@@ -15,7 +15,7 @@ final class AR {
 	private let _data: Data
 	
 	init(with url: URL) throws {
-		_data = try Data(contentsOf: url)
+		_data = try Data(contentsOf: url, options: .mappedIfSafe)
 	}
 	
 	init(data: Data) {

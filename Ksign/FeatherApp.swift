@@ -209,14 +209,9 @@ class AppDelegate: NSObject, UIApplicationDelegate {
     }
     
     private func _clean() {
-        let fileManager = FileManager.default
-        let tmpDirectory = fileManager.temporaryDirectory
-        
-        if let files = try? fileManager.contentsOfDirectory(atPath: tmpDirectory.path()) {
-            for file in files {
-                try? fileManager.removeItem(atPath: tmpDirectory.appendingPathComponent(file).path())
-            }
-        }
+        // In the background: an interrupted signing leaves a whole app there,
+        // and Ksign did not open before it was deleted.
+        FileManager.default.emptyTemporaryDirectory()
     }
     
     private func _copyServerCertificates() {

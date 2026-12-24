@@ -8,7 +8,6 @@
 import Foundation
 import Zip
 import SWCompression
-import ArArchiveKit
 import ZIPFoundation
 
 class ExtractionService {
@@ -175,44 +174,22 @@ class ExtractionService {
         to destinationURL: URL,
         progressCallback: ((Double) -> Void)?
     ) throws {
-        let debData = try Data(contentsOf: fileURL)
-        let archiveBytes = Array(debData)
-        
-        progressCallback?(0.2)
-        
-        let reader = try ArArchiveReader(archive: archiveBytes)
-        
+        let members = try AR(with: fileURL).extract()
         progressCallback?(0.3)
         
-        for (header, data) in reader {
-            print("Processing AR entry: \(header.name)")
-            
-            if header.name.hasPrefix("data.tar") {
-                progressCallback?(0.4)
-                
-                if header.name.hasSuffix(".xz") {
-                    let decompressedData = try SWCompression.XZArchive.unarchive(archive: Data(data))
-                    let tarEntries = try SWCompression.TarContainer.open(container: decompressedData)
-                    try extractTarEntries(tarEntries, to: destinationURL)
-                } else if header.name.hasSuffix(".gz") {
-                    let decompressedData = try SWCompression.GzipArchive.unarchive(archive: Data(data))
-                    let tarEntries = try SWCompression.TarContainer.open(container: decompressedData)
-                    try extractTarEntries(tarEntries, to: destinationURL)
-                } else if header.name == "data.tar" {
-                    let tarEntries = try SWCompression.TarContainer.open(container: Data(data))
-                    try extractTarEntries(tarEntries, to: destinationURL)
-                } else if header.name.hasSuffix(".lzma") {
-                    let decompressedData = try SWCompression.LZMA.decompress(data: Data(data))
-                    let tarEntries = try SWCompression.TarContainer.open(container: decompressedData)
-                    try extractTarEntries(tarEntries, to: destinationURL)
-                } else if header.name.hasSuffix(".bz2") {
-                    let decompressedData = try SWCompression.BZip2.decompress(data: Data(data))
-                    let tarEntries = try SWCompression.TarContainer.open(container: decompressedData)
-                    try extractTarEntries(tarEntries, to: destinationURL)
-                }
-                
-                progressCallback?(0.9)
+        for member in members where member.name.hasPrefix("data.tar") {
+            progressCallback?(0.4)
+            let tar: Data
+            if member.name == "data.tar" {
+                tar = member.content
+            } else if let decompress = decompressor(for: (member.name as NSString).pathExtension) {
+                tar = try decompress(member.content)
+            } else {
+                continue
             }
+            progressCallback?(0.7)
+            try extractTarEntries(SWCompression.TarContainer.open(container: tar), to: destinationURL)
+            progressCallback?(0.9)
         }
     }
     

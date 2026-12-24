@@ -24,7 +24,6 @@ jobs:
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
-          submodules: recursive
 
       - name: Compute version
         id: version
@@ -104,7 +103,7 @@ jobs:
 
       - name: Check signing helpers
         run: |
-          xcrun swiftc -O -parse-as-library Ksign/Utilities/Handlers/PluginIdentifiers.swift Ksign/Utilities/ARDecompression/AR.swift Ksign/Utilities/ARDecompression/Models/*.swift scripts/SigningChecks.swift -o "$RUNNER_TEMP/signing-checks"
+          xcrun swiftc -O -parse-as-library Ksign/Utilities/Handlers/PluginIdentifiers.swift Ksign/Utilities/ARDecompression/AR.swift Ksign/Utilities/ARDecompression/SystemDecompression.swift Ksign/Utilities/ARDecompression/Models/*.swift scripts/SigningChecks.swift -o "$RUNNER_TEMP/signing-checks"
           "$RUNNER_TEMP/signing-checks"
 
       - name: Check IPA extractor
@@ -133,6 +132,15 @@ jobs:
           xcrun clang -O1 -Wall -Wextra -Werror -std=gnu11 -I$P scripts/crashlog_check.c $P/KSCrashLog.c -o "$RUNNER_TEMP/crashlog-check"
           python3 scripts/crashlog_checks.py "$RUNNER_TEMP/crashlog-check"
           python3 scripts/check_zsign_calls.py
+
+      - name: Check signing engine
+        run: |
+          O="$RUNNER_TEMP/zsign"; mkdir -p "$O"
+          SSL=$(brew --prefix openssl@3)
+          (cd "$O" && xcrun clang++ -std=c++17 -O2 -w -DZSIGN_VERSION=x -I"$GITHUB_WORKSPACE"/Zsign/src{,/common,/third-party/zlib} -I"$SSL/include" -c "$GITHUB_WORKSPACE"/Zsign/src/*.cpp "$GITHUB_WORKSPACE"/Zsign/src/common/*.cpp)
+          (cd "$O" && xcrun clang -O2 -w -I"$GITHUB_WORKSPACE"/Zsign/src{,/third-party/zlib} -c "$GITHUB_WORKSPACE"/Zsign/src/third-party/zlib/*.c "$GITHUB_WORKSPACE"/Zsign/src/third-party/minizip/{ioapi,zip,unzip}.c)
+          xcrun clang++ "$O"/*.o -L"$SSL/lib" -lssl -lcrypto -framework CoreFoundation -framework Security -o "$O/zsign"
+          PATH="$SSL/bin:$PATH" python3 scripts/zsign_checks.py "$O/zsign"
 
       - name: Check license files
         run: |

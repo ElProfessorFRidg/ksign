@@ -149,14 +149,7 @@ extension ResetView {
 extension ResetView {
 	static func clearWorkCache() {
 		PackageCache.removeAll()
-		let fileManager = FileManager.default
-		let tmpDirectory = fileManager.temporaryDirectory
-		
-		if let files = try? fileManager.contentsOfDirectory(atPath: tmpDirectory.path()) {
-			for file in files {
-				try? fileManager.removeItem(atPath: tmpDirectory.appendingPathComponent(file).path())
-			}
-		}
+		FileManager.default.emptyTemporaryDirectory()
 	}
 	
 	static func clearNetworkCache() {
@@ -179,12 +172,12 @@ extension ResetView {
 	
 	static func deleteSignedApps() {
 		Storage.shared.clearContext(request: Signed.fetchRequest())
-		try? FileManager.default.removeFileIfNeeded(at: FileManager.default.signed)
+		FileManager.default.removeInBackground(FileManager.default.signed)
 	}
 	
 	static func deleteImportedApps() {
 		Storage.shared.clearContext(request: Imported.fetchRequest())
-		try? FileManager.default.removeFileIfNeeded(at: FileManager.default.unsigned)
+		FileManager.default.removeInBackground(FileManager.default.unsigned)
 	}
 	
 	static func resetCertificates(resetAll: Bool = false) {

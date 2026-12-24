@@ -1,0 +1,20 @@
+# Zsign
+
+From [khcrysalis/Zsign-Package](https://github.com/khcrysalis/Zsign-Package) at `c4ba9da`
+(MIT, see `LICENSE`), itself based on [zhlynn/zsign](https://github.com/zhlynn/zsign).
+
+It was a submodule. Ksign now keeps its own copy, because faster signing needs
+changes here. The build files for other systems and the test packages are left out.
+
+What differs from upstream:
+
+- hashing uses CommonCrypto on Apple systems (the OpenSSL package is built
+  without assembly, so it never uses the SHA instructions of the chip);
+- page hashes, files to list in `CodeResources` and independent binaries are
+  handled on all cores (`src/common/parallel.cpp`);
+- the executable of a nested bundle is signed once, not once as a file and
+  again as a bundle;
+- a missing signature space is seen before hashing, and made by growing the
+  file in place instead of copying it.
+
+`scripts/zsign_checks.py` compares the result with an upstream build.
