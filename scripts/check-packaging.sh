@@ -11,6 +11,7 @@ printf '#include "%s/KSCRC32.h"\n#include "%s/KSDeflate.h"\n' "$P" "$P" > "$CHEC
 xcrun swiftc -O -swift-version 5 -parse-as-library \
   -import-objc-header "$CHECK_DIR/bridge.h" \
   Ksign/Utilities/Packaging/IPAPacker.swift \
+  Ksign/Utilities/Packaging/StoredPackage.swift \
   scripts/PackagingChecks.swift \
   "$CHECK_DIR"/*.o -lz \
   -o "$CHECK_DIR/packaging-checks"

@@ -5,37 +5,18 @@
 
 import Foundation
 
-/// How an app is packaged, depending on what the .ipa is for.
-enum PackageFormat {
-	/// A plain ZIP: exported apps, with the compression level from Settings, and
-	/// the idevice method (level 0).
-	case zip(level: Int)
-	/// Never compressed, and laid out for iOS to extract it while it downloads
-	/// it: the server method.
-	case streamable
-
-	/// Part of the kept copy's name. "0" already names plain copies kept by
-	/// earlier versions.
-	var id: String {
-		switch self {
-		case .zip(let level): return "\(level)"
-		case .streamable: return "s"
-		}
-	}
-}
-
-/// Packaged copies (.ipa) kept next to each app in the library, so that
-/// installing or exporting the same app again needs no packaging.
+/// Exported copies (.ipa) kept next to each app in the library, so that
+/// exporting the same app again needs no packaging. Installs need no file.
 ///
-/// A copy is named after the app's file fingerprint and the package format:
+/// A copy is named after the app's file fingerprint and the compression level:
 /// if any file of the app changes, the name no longer matches and the app is
 /// packaged again. Deleting the app deletes its folder, copy included.
 enum PackageCache {
 	private static let prefix = ".ksign-package-"
 
-	static func url(for app: URL, fingerprint: String, format: PackageFormat) -> URL {
+	static func url(for app: URL, fingerprint: String, level: Int) -> URL {
 		app.deletingLastPathComponent()
-			.appendingPathComponent("\(prefix)\(format.id)-\(fingerprint).ipa")
+			.appendingPathComponent("\(prefix)\(level)-\(fingerprint).ipa")
 	}
 
 	/// Moves a finished package into place and removes outdated copies of the same app.
@@ -88,6 +69,13 @@ enum PackageCache {
 				let file = folder.appendingPathComponent(name)
 				return total + Int64((try? file.resourceValues(forKeys: [.totalFileAllocatedSizeKey]).totalFileAllocatedSize) ?? 0)
 			}
+	}
+
+	/// Installs used to keep an .ipa as big as the app.
+	static func removeInstallCopies() {
+		for file in _files where file.lastPathComponent.hasPrefix(prefix + "s-") {
+			try? FileManager.default.removeItem(at: file)
+		}
 	}
 
 	static func removeAll() {

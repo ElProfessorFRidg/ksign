@@ -25,7 +25,11 @@ public class InstallationProxy: Identifiable, ObservableObject {
 		self.viewModel = viewModel
 	}
 	
-	public func install(at url: URL, suspend: Bool = false) async throws {
+	/// Copies a part of the package: where to, how many bytes, from which offset.
+	public typealias PackageReader = @Sendable (UnsafeMutableRawPointer, Int, UInt64) throws -> Void
+	
+	/// The package does not have to be a file: `read` is asked for its bytes.
+	public func install(size: UInt64, read: @escaping PackageReader, suspend: Bool = false) async throws {
 		var afcClient: AfcClientHandle?
 		var fileHandle: AfcFileHandle?
 		var installproxy: InstallationProxyClientHandle?
@@ -99,7 +103,7 @@ public class InstallationProxy: Identifiable, ObservableObject {
 				throw IDeviceSwiftError(message: "Missing File Handle")
 			}
 			
-			try await self._upload(url, to: fileHandle)
+			try await self._upload(size, read, to: fileHandle)
 			
 			print(2)
 			
@@ -170,25 +174,17 @@ public class InstallationProxy: Identifiable, ObservableObject {
 	///
 	/// `nonisolated`: `@ObservedObject` puts this class on the main actor, and
 	/// the writes below block their thread.
-	nonisolated private func _upload(_ url: URL, to fileHandle: AfcFileHandle) async throws {
-		let file = try FileHandle(forReadingFrom: url)
-		defer { try? file.close() }
-		let totalSize = try file.seekToEnd()
-		try file.seek(toOffset: 0)
+	nonisolated private func _upload(_ totalSize: UInt64, _ read: PackageReader, to fileHandle: AfcFileHandle) async throws {
+		let buffer = UnsafeMutableRawPointer.allocate(byteCount: Self._uploadChunkSize, alignment: 16384)
+		defer { buffer.deallocate() }
 		
 		let start = Date()
 		var sent: UInt64 = 0
 		while sent < totalSize {
-			let count: Int = try autoreleasepool {
-				guard let chunk = try file.read(upToCount: Self._uploadChunkSize), !chunk.isEmpty else {
-					throw IDeviceSwiftError(message: "The package ended early")
-				}
-				let result = chunk.withUnsafeBytes { raw in
-					afc_file_write(fileHandle, raw.bindMemory(to: UInt8.self).baseAddress, raw.count)
-				}
-				guard result == nil else { throw IDeviceSwiftError(result) }
-				return chunk.count
-			}
+			let count = Int(min(totalSize - sent, UInt64(Self._uploadChunkSize)))
+			try read(buffer, count, sent)
+			let result = afc_file_write(fileHandle, buffer.assumingMemoryBound(to: UInt8.self), count)
+			guard result == nil else { throw IDeviceSwiftError(result) }
 			sent += UInt64(count)
 			try await _updateUploadProgress(with: Double(sent) / Double(totalSize))
 		}

@@ -212,6 +212,7 @@ class AppDelegate: NSObject, UIApplicationDelegate {
         // In the background: an interrupted signing leaves a whole app there,
         // and Ksign did not open before it was deleted.
         FileManager.default.emptyTemporaryDirectory()
+        DispatchQueue.global(qos: .utility).async { PackageCache.removeInstallCopies() }
     }
     
     private func _copyServerCertificates() {

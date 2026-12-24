@@ -57,7 +57,7 @@ struct StorageView: View {
 				}
 
 				Section {
-					// Packages are rebuilt on the next install: no confirmation.
+					// Packages are rebuilt on the next export: no confirmation.
 					Button {
 						PackageCache.removeAll()
 						Task { await _load() }

@@ -67,7 +67,7 @@ extension ResetView {
 			Button("Reset Work Cache", systemImage: "xmark.rectangle.portrait") {
 				Self.resetAlert(
 					title: "Reset Work Cache",
-					// Packaged copies kept for fast reinstalls are part of it.
+					// Packaged copies kept for the next export are part of it.
 					message: ByteCountFormatter.string(fromByteCount: PackageCache.totalSize, countStyle: .file)
 				) {
 					Self.clearWorkCache()

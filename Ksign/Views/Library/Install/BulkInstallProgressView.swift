@@ -92,12 +92,12 @@ struct BulkInstallProgressView: View {
                 let handler = await ArchiveHandler(app: app, viewModel: viewModel)
                 try await handler.move()
                 
-                let packageUrl = try await handler.archive()
+                let package = try await handler.installPackage()
                 
                 if await _installationMethod == 0 {
                     if let error = await installer.startError { throw error }
                     await MainActor.run {
-                        installer.packageUrl = packageUrl
+                        installer.package = package
                         viewModel.status = .ready
                     }
                     
@@ -113,7 +113,7 @@ struct BulkInstallProgressView: View {
                     }
                 } else if await _installationMethod == 1 {
                     let proxy = await InstallationProxy(viewModel: viewModel)
-                    try await proxy.install(at: packageUrl, suspend: app.identifier == Bundle.main.bundleIdentifier)
+                    try await proxy.install(size: package.size, read: package.read, suspend: app.identifier == Bundle.main.bundleIdentifier)
                 }
                 
             } catch {

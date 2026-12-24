@@ -150,13 +150,12 @@ struct InstallPreviewView: View {
 				let handler = await ArchiveHandler(app: app, viewModel: viewModel)
 				try await handler.move()
 				
-				let packageUrl = try await handler.archive(forSharing: isSharing)
-				
 				if await !isSharing {
+                    let package = try await handler.installPackage()
                     if await _installationMethod == 0 {
                         if let error = await installer.startError { throw error }
                         await MainActor.run {
-                            installer.packageUrl = packageUrl
+                            installer.package = package
                             viewModel.status = .ready
                         }
                         
@@ -173,10 +172,10 @@ struct InstallPreviewView: View {
                     }
                     else if await _installationMethod == 1 {
                         let handler = await InstallationProxy(viewModel: viewModel)
-                        try await handler.install(at: packageUrl, suspend: app.identifier == Bundle.main.bundleIdentifier)
+                        try await handler.install(size: package.size, read: package.read, suspend: app.identifier == Bundle.main.bundleIdentifier)
                     }
 				} else {
-					let package = try await handler.moveToArchive(packageUrl, shouldOpen: !_useShareSheet)
+					let package = try await handler.moveToArchive(handler.archive(), shouldOpen: !_useShareSheet)
 					
 					if await !_useShareSheet {
 						await MainActor.run {

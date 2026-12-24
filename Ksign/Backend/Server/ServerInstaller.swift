@@ -22,7 +22,7 @@ class ServerInstaller: Identifiable, ObservableObject {
 	private(set) var startError: Error?
 	private var _needsShutdown = false
 	
-	var packageUrl: URL?
+	var package: StoredPackage?
 	var app: AppInfoPresentable
 	@ObservedObject var viewModel: InstallerStatusViewModel
 	private var _server: Application?
@@ -86,29 +86,25 @@ class ServerInstaller: Identifiable, ObservableObject {
 					"Content-Type": "image/png",
 				], body: .init(data: displayImageLargeData))
 			case payloadEndpoint.path:
-				guard let packageUrl = packageUrl else {
+				guard let package else {
 					return Response(status: .notFound)
 				}
 				
 				// HEAD only asks for the size: nothing is being sent.
-				guard req.method == .GET else {
-					return req.fileio.streamFile(at: packageUrl.path)
-				}
-				
-				self._updateStatus(.sendingPayload)
+				if req.method == .GET { self._updateStatus(.sendingPayload) }
 				
 				// 2 MB reads instead of Vapor's 128 KB: measured with this Vapor
 				// version over local HTTPS, a 525 MB package goes out in 0.35 s
 				// instead of 0.55 s (Linux x86), fewer hops between threads.
 				return PayloadSender.response(
 					for: req,
-					path: packageUrl.path,
+					package: package,
 					chunkSize: 2 * 1024 * 1024,
 					progress: { self._updateUploadProgress($0) }
 				) { result in
 					switch result {
 					case .success(let report):
-						if let report { print("[Install] Payload: \(report.summary)") }
+						print("[Install] Payload: \(report.summary)")
 						self._updateUploadProgress(1)
 						self._updateStatus(.installing)
 					case .failure(let error):
