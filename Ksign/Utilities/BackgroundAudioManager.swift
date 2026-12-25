@@ -10,12 +10,18 @@ import AVFoundation
 class BackgroundAudioManager {
     static let shared = BackgroundAudioManager()
     private let _engine = AVAudioEngine()
-    
+    /// Who needs Ksign to keep running in the background. With a single
+    /// on/off switch, the first install to finish (or a download) let iOS
+    /// suspend Ksign while it was still sending the other apps.
+    private var _owners: Set<String> = []
 
     private init() {}
 
-    func start() {
+    func start(for owner: String) {
         guard OptionsManager.shared.options.backgroundAudio else { return }
+        let isRunning = !_owners.isEmpty
+        _owners.insert(owner)
+        guard !isRunning else { return }
         do {
             let session = AVAudioSession.sharedInstance()
 
@@ -37,7 +43,8 @@ class BackgroundAudioManager {
         }
     }
 
-    func stop() {
+    func stop(for owner: String) {
+        guard _owners.remove(owner) != nil, _owners.isEmpty else { return }
         _engine.stop()
         try? AVAudioSession.sharedInstance().setActive(false)
     }

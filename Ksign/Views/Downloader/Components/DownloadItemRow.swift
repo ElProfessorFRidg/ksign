@@ -143,12 +143,10 @@ struct DownloadItemRow: View {
 
     @ViewBuilder
     private func swipeActions() -> some View {
-        Button(role: .destructive) {
+        SwipeActions.delete {
             withAnimation {
                 deleteItem(item)
             }
-        } label: {
-            Label(.localized("Delete"), systemImage: "trash")
         }
 
         Button(role: .cancel) {

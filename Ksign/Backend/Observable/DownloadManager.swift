@@ -85,9 +85,9 @@ class DownloadManager: NSObject, ObservableObject {
     private func _updateBackgroundAudioState() {
         if #unavailable(iOS 26.0){
             if !downloads.isEmpty {
-                BackgroundAudioManager.shared.start()
+                BackgroundAudioManager.shared.start(for: "downloads")
             } else  {
-                BackgroundAudioManager.shared.stop()
+                BackgroundAudioManager.shared.stop(for: "downloads")
             }
         }
     }

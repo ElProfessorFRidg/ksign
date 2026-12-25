@@ -13,15 +13,18 @@ final class ZsignHandler {
 	private var _appUrl: URL
 	private var _options: Options
 	private var _certificate: CertificatePair?
+	private var _hashes: URL?
 	
 	init(
 		appUrl: URL,
 		options: Options = OptionsManager.shared.options,
-		cert: CertificatePair? = nil
+		cert: CertificatePair? = nil,
+		hashes: URL? = nil
 	) {
 		self._appUrl = appUrl
 		self._options = options
 		self._certificate = cert
+		self._hashes = hashes
 	}
 	
 	func disinject() async throws {
@@ -52,6 +55,7 @@ final class ZsignHandler {
             customName: _options.appName ?? "",
             customVersion: _options.appVersion ?? "",
             removeProvision: !_options.removeProvisioning,
+            hashesPath: _hashes?.path ?? "",
             // Required: zsign() calls this block without checking it, so
             // leaving it out crashed the app at the end of every signing.
             completion: { _ in }
@@ -72,6 +76,7 @@ final class ZsignHandler {
 			customVersion: _options.appVersion ?? "",
 			adhoc: true,
             removeProvision: !_options.removeProvisioning,
+            hashesPath: _hashes?.path ?? "",
             completion: { _ in } // required, see sign()
         )
         if !signed {

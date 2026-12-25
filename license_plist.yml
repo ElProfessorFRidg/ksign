@@ -15,8 +15,14 @@ manual:
     name: idevice
     body: |-
       MIT
+  - name: "IDeviceKit"
+    file: "IDeviceKit/LICENSE"
+
   - name: "Zsign"
     file: "Zsign/LICENSE"
+
+  - name: "libdeflate"
+    file: "LICENSE_LIBDEFLATE"
 
   - name: "LiveContainer"
     file: "LICENSE_LC"

@@ -77,12 +77,13 @@ class TweakHandler {
 		// check for appropriate files, if theres debs
 		// it will extract then add a url, if theres no url, i.e.
 		// you haven't added a deb, it will skip
+		_directoriesToCheck = try _extractDebs(_urls.filter { $0.pathExtension.lowercased() == "deb" }, to: baseTmpDir)
 		for url in _urls {
 			switch url.pathExtension.lowercased() {
 			case "dylib":
 				try await _handleDylib(at: url)
 			case "deb":
-				try await _handleDeb(at: url, baseTmpDir: baseTmpDir)
+				break // extracted above
 			case "framework":
 				try await _handleFramework(at: url)
 			case "bundle":
@@ -174,28 +175,23 @@ class TweakHandler {
 		_injectedDylibNames.append(destinationURL.lastPathComponent)
 	}
 	
-	// Extracy imported deb file
-	private func _handleDeb(at url: URL, baseTmpDir: URL) async throws {
-		let uniqueSubDir = baseTmpDir.appendingPathComponent(UUID().uuidString)
-		try _fileManager.createDirectoryIfNeeded(at: uniqueSubDir)
-		
-		// I don't particularly like this code
-		// but it somehow works well enough,
-		// do note large lzma's are slow as hell
-		
-		let arFiles = try AR(with: url).extract()
-		
-		for arFile in arFiles {
-			let outputPath = uniqueSubDir.appendingPathComponent(arFile.name)
-			try arFile.content.write(to: outputPath)
-			
-			if ["data.tar.lzma", "data.tar.gz", "data.tar.xz", "data.tar.bz2"].contains(arFile.name) {
-				var fileToProcess = outputPath
-				try extractFile(at: &fileToProcess)
-				try extractFile(at: &fileToProcess)
-				_directoriesToCheck.append(fileToProcess)
+	/// Extracts the .deb files, all at the same time, each into its own folder.
+	/// The folders are in the order of the files: it is the injection order.
+	private func _extractDebs(_ debs: [URL], to baseTmpDir: URL) throws -> [URL] {
+		let folders = debs.map { _ in baseTmpDir.appendingPathComponent(UUID().uuidString) }
+		let lock = NSLock()
+		var failure: Error?
+		DispatchQueue.concurrentPerform(iterations: debs.count) { index in
+			do {
+				try FileManager.default.createDirectory(at: folders[index], withIntermediateDirectories: true)
+				try DebArchive.extract(debs[index], to: folders[index])
+			} catch {
+				lock.lock(); defer { lock.unlock() }
+				failure = failure ?? error
 			}
 		}
+		if let failure { throw failure }
+		return folders
 	}
 	
 	private func _handleFramework(at url: URL) async throws {

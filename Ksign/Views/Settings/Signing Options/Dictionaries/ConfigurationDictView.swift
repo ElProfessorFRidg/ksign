@@ -45,10 +45,8 @@ struct ConfigurationDictView: View {
 extension ConfigurationDictView {
 	@ViewBuilder
 	private func _actions(key: String) -> some View {
-		Button(role: .destructive) {
+		SwipeActions.delete {
 			dataDict.removeValue(forKey: key)
-		} label: {
-			Label(.localized("Delete"), systemImage: "trash")
 		}
 	}
 }

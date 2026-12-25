@@ -29,7 +29,7 @@ typedef void (*ks_unzip_progress_fn)(void *context, double fraction);
 ///
 /// The archive is memory-mapped and its central directory parsed once; files
 /// are then inflated by `threads` workers in parallel, largest first, each
-/// with its own zlib stream and output buffer. Every file is checked against
+/// with its own decompressor and output buffer. Every file is checked against
 /// its CRC-32. Unix permissions and symlinks are kept; `__MACOSX` is skipped;
 /// paths that would leave `destination` are rejected.
 ///

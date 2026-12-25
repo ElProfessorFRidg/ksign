@@ -5,8 +5,8 @@
 
 import Foundation
 
-/// Packaged copies (.ipa) kept next to each app in the library, so that
-/// installing or exporting the same app again needs no packaging.
+/// Exported copies (.ipa) kept next to each app in the library, so that
+/// exporting the same app again needs no packaging. Installs need no file.
 ///
 /// A copy is named after the app's file fingerprint and the compression level:
 /// if any file of the app changes, the name no longer matches and the app is
@@ -69,6 +69,13 @@ enum PackageCache {
 				let file = folder.appendingPathComponent(name)
 				return total + Int64((try? file.resourceValues(forKeys: [.totalFileAllocatedSizeKey]).totalFileAllocatedSize) ?? 0)
 			}
+	}
+
+	/// Installs used to keep an .ipa as big as the app.
+	static func removeInstallCopies() {
+		for file in _files where file.lastPathComponent.hasPrefix(prefix + "s-") {
+			try? FileManager.default.removeItem(at: file)
+		}
 	}
 
 	static func removeAll() {

@@ -7,8 +7,6 @@
 
 import Foundation
 import Zip
-import SWCompression
-import ArArchiveKit
 import ZIPFoundation
 
 class ExtractionService {
@@ -41,7 +39,7 @@ class ExtractionService {
                 if file.isZipArchive {
                     try extractZipArchive(file.url, to: destinationURL, progressCallback: progressCallback)
                 } else if file.isDebArchive {
-                    try extractDebArchive(file.url, to: destinationURL, progressCallback: progressCallback)
+                    try DebArchive.extract(file.url, to: destinationURL, progress: progressCallback)
                 }
                 
                 progressCallback?(1.0)
@@ -68,36 +66,16 @@ class ExtractionService {
             do {
                 let appNameWithoutExtension = file.name.replacingOccurrences(of: ".app", with: "")
                 
-                let tempDir = FileManager.default.temporaryDirectory
-                let payloadDir = tempDir.appendingPathComponent("Payload")
                 let ipaFileName = "\(appNameWithoutExtension).ipa"
-                let zipFilePath = destinationDirectory.appendingPathComponent("\(appNameWithoutExtension).zip")
                 let ipaFilePath = destinationDirectory.appendingPathComponent(ipaFileName)
+                let package = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).ipa")
+                defer { try? FileManager.default.removeItem(at: package) }
                 
-                progressCallback?(0.1)
+                // On all cores and straight from the app, which used to be copied first.
+                try IPAPacker.pack(IPAPacker.scan(app: file.url), to: package, level: 6, progress: progressCallback)
                 
-                try? FileManager.default.removeItem(at: payloadDir)
-                try FileManager.default.createDirectory(at: payloadDir, withIntermediateDirectories: true)
-                
-                progressCallback?(0.2)
-                
-                let appInPayloadPath = payloadDir.appendingPathComponent(file.name)
-                try FileManager.default.cloneItem(at: file.url, to: appInPayloadPath)
-                
-                progressCallback?(0.4)
-
-                try? FileManager.default.removeItem(at: zipFilePath)
                 try? FileManager.default.removeItem(at: ipaFilePath)
-                
-                try Zip.zipFiles(paths: [payloadDir], zipFilePath: zipFilePath, password: nil, progress: { zipProgress in
-                    progressCallback?(0.4 + (zipProgress * 0.5))
-                })
-                
-                progressCallback?(0.95)
-                
-                try FileManager.default.moveItem(at: zipFilePath, to: ipaFilePath)
-                
-                try? FileManager.default.removeItem(at: payloadDir)
+                try FileManager.default.moveItem(at: package, to: ipaFilePath)
                 
                 progressCallback?(1.0)
                 completionCallback(.success(ipaFileName))
@@ -167,71 +145,6 @@ class ExtractionService {
                 try FileManager.default.createDirectory(at: parent, withIntermediateDirectories: true)
                 try archive.extract(entry, to: destinationPath)
             }
-        }
-    }
-    
-    private static func extractDebArchive(
-        _ fileURL: URL,
-        to destinationURL: URL,
-        progressCallback: ((Double) -> Void)?
-    ) throws {
-        let debData = try Data(contentsOf: fileURL)
-        let archiveBytes = Array(debData)
-        
-        progressCallback?(0.2)
-        
-        let reader = try ArArchiveReader(archive: archiveBytes)
-        
-        progressCallback?(0.3)
-        
-        for (header, data) in reader {
-            print("Processing AR entry: \(header.name)")
-            
-            if header.name.hasPrefix("data.tar") {
-                progressCallback?(0.4)
-                
-                if header.name.hasSuffix(".xz") {
-                    let decompressedData = try SWCompression.XZArchive.unarchive(archive: Data(data))
-                    let tarEntries = try SWCompression.TarContainer.open(container: decompressedData)
-                    try extractTarEntries(tarEntries, to: destinationURL)
-                } else if header.name.hasSuffix(".gz") {
-                    let decompressedData = try SWCompression.GzipArchive.unarchive(archive: Data(data))
-                    let tarEntries = try SWCompression.TarContainer.open(container: decompressedData)
-                    try extractTarEntries(tarEntries, to: destinationURL)
-                } else if header.name == "data.tar" {
-                    let tarEntries = try SWCompression.TarContainer.open(container: Data(data))
-                    try extractTarEntries(tarEntries, to: destinationURL)
-                } else if header.name.hasSuffix(".lzma") {
-                    let decompressedData = try SWCompression.LZMA.decompress(data: Data(data))
-                    let tarEntries = try SWCompression.TarContainer.open(container: decompressedData)
-                    try extractTarEntries(tarEntries, to: destinationURL)
-                } else if header.name.hasSuffix(".bz2") {
-                    let decompressedData = try SWCompression.BZip2.decompress(data: Data(data))
-                    let tarEntries = try SWCompression.TarContainer.open(container: decompressedData)
-                    try extractTarEntries(tarEntries, to: destinationURL)
-                }
-                
-                progressCallback?(0.9)
-            }
-        }
-    }
-    
-    private static func extractTarEntries(_ entries: [TarEntry], to destinationURL: URL) throws {
-        for entry in entries {
-            guard let fullPath = destinationURL.appendingArchivePath(entry.info.name) else {
-                print("Skipped, outside the archive: \(entry.info.name)")
-                continue
-            }
-            
-            if entry.info.type == .directory {
-                try FileManager.default.createDirectory(at: fullPath, withIntermediateDirectories: true)
-            } else if entry.info.type == .regular {
-                let parentDir = fullPath.deletingLastPathComponent()
-                try FileManager.default.createDirectory(at: parentDir, withIntermediateDirectories: true)
-                
-                try entry.data?.write(to: fullPath)
-            }
-            // Note: Symbolic links and other special types are ignored for simplicity
         }
     }
 }

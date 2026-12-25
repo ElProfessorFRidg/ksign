@@ -96,15 +96,17 @@ final class ExpressInstaller: ObservableObject {
 		if #available(iOS 26.0, *) {
 			BackgroundTaskManager.shared.startTask(for: taskID, title: app.name ?? id, subtitle: .localized("Signing"))
 		}
-		FR.signPackageFile(app, using: options, icon: nil, certificate: certificate) { [weak self] error in
+		FR.signPackageFile(app, using: options, icon: nil, certificate: certificate) { [weak self] result in
+			var failure: Error?
+			if case .failure(let error) = result { failure = error }
 			if #available(iOS 26.0, *) {
-				BackgroundTaskManager.shared.stopTask(for: taskID, success: error == nil)
+				BackgroundTaskManager.shared.stopTask(for: taskID, success: failure == nil)
 			}
 			guard let self else { return }
 			self._isSigning = false
 			self.stages[id] = nil
-			if let error {
-				UIAlertController.showAlertWithOk(title: .localized("Signing"), message: error.localizedDescription)
+			if let failure {
+				UIAlertController.showAlertWithOk(title: .localized("Signing"), message: failure.localizedDescription)
 			} else {
 				if options.removeApp { Storage.shared.deleteApp(for: app) }
 				StorePresenter.shared.installLatestSigned(identifier: id)

@@ -13,6 +13,11 @@ import AltSourceKit
 import IDeviceSwift
 
 enum FR {
+	// One signing or import already uses every core. A second one fills the
+	// moments when the first cannot; more would only add up their memory.
+	private static let _signings = Limiter(2)
+	private static let _imports = Limiter(2)
+	
 	static func handlePackageFile(
 		_ ipa: URL,
 		download: Download? = nil,
@@ -20,6 +25,8 @@ enum FR {
 	) {
 		// The user is waiting on these: not the default (lower) priority.
 		Task.detached(priority: .userInitiated) {
+			await _imports.enter()
+			defer { Task { await _imports.leave() } }
 			let handler = AppFileHandler(file: ipa, download: download)
 			
 			do {
@@ -43,14 +50,18 @@ enum FR {
 		}
 	}
 	
+	/// - Parameter completion: called on the main thread with the identifier
+	///   (`Signed.uuid`) of the signed copy.
 	static func signPackageFile(
 		_ app: AppInfoPresentable,
 		using options: Options,
 		icon: UIImage?,
 		certificate: CertificatePair?,
-		completion: @escaping (Error?) -> Void
+		completion: @escaping (Result<String, Error>) -> Void
 	) {
 		Task.detached(priority: .userInitiated) {
+			await _signings.enter()
+			defer { Task { await _signings.leave() } }
 			let handler = SigningHandler(app: app, options: options)
 			if !options.onlyModify {
 				handler.appCertificate = certificate
@@ -61,19 +72,14 @@ enum FR {
 				try await handler.copy()
 				try await handler.modify()
                 try? await handler.clean()
-				// Package it now, in the background: when the user taps Install
-				// (or Sign & Install continues), the .ipa is ready or in progress.
-				if let appUrl = handler.signedAppURL {
-					await PackagingQueue.shared.prepare(appUrl, level: ArchiveHandler.installLevel)
-				}
-				
+				let uuid = handler.signedUUID
 				await MainActor.run {
-					completion(nil)
+					completion(.success(uuid))
 				}
 			} catch {
 				try? await handler.clean()
 				await MainActor.run {
-					completion(error)
+					completion(.failure(error))
 				}
 			}
 		}

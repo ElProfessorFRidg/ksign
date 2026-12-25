@@ -6,6 +6,7 @@
 //
 
 import SwiftUI
+import ImageIO
 
 struct ImageRow: View {
     let file: FileItem
@@ -37,6 +38,20 @@ struct ImageRow: View {
         }
     }
     
+    /// The row shows 32 points: decoding a whole photo for it took tens of MB.
+    private static func _thumbnail(of url: URL) -> UIImage? {
+        guard let source = CGImageSourceCreateWithURL(url as CFURL, [kCGImageSourceShouldCache: false] as CFDictionary) else {
+            return nil
+        }
+        let options: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceShouldCacheImmediately: true,
+            kCGImageSourceThumbnailMaxPixelSize: 128
+        ]
+        return CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary).map { UIImage(cgImage: $0) }
+    }
+    
     private func loadImage() {
         guard file.isImageFile else {
             isLoading = false
@@ -44,7 +59,7 @@ struct ImageRow: View {
         }
         
         DispatchQueue.global(qos: .userInteractive).async {
-            let image = UIImage.fromFile(file.url)
+            let image = Self._thumbnail(of: file.url) ?? UIImage.fromFile(file.url)
             
             DispatchQueue.main.async {
                 self.loadedImage = image

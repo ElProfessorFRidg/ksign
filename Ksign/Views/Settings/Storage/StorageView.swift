@@ -57,7 +57,7 @@ struct StorageView: View {
 				}
 
 				Section {
-					// Packages are rebuilt on the next install: no confirmation.
+					// Packages are rebuilt on the next export: no confirmation.
 					Button {
 						PackageCache.removeAll()
 						Task { await _load() }
@@ -175,12 +175,22 @@ struct StorageView: View {
 		let temporary = fileManager.temporaryDirectory
 		let roots = [fileManager.signed, fileManager.unsigned]
 
+		// Apps just deleted are still being removed from the temporary folder.
+		await FileManager.waitForRemovals()
+
 		let usage = await Task.detached(priority: .userInitiated) { () -> Usage in
 			let fileManager = FileManager.default
 			var usage = Usage()
-			for ref in refs {
-				let packages = PackageCache.size(in: ref.folder)
-				let folder = fileManager.allocatedSize(of: ref.folder)
+			// Thousands of files per app: several apps at a time.
+			var sizes = [(packages: Int64, folder: Int64)](repeating: (0, 0), count: refs.count)
+			sizes.withUnsafeMutableBufferPointer { pointer -> Void in
+				let buffer = pointer // each app has its own slot
+				DispatchQueue.concurrentPerform(iterations: refs.count) { index in
+					let folder = refs[index].folder
+					buffer[index] = (PackageCache.size(in: folder), FileManager.default.allocatedSize(of: folder))
+				}
+			}
+			for (ref, (packages, folder)) in zip(refs, sizes) {
 				usage.apps.append(AppUsage(
 					id: ref.uuid,
 					name: ref.name,

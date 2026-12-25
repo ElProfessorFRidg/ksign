@@ -44,13 +44,18 @@ struct BulkInstallProgressView: View {
                 }
             }
             
-            if case .installing = newStatus {
+            // From the first byte: iOS extracts the app while it downloads it,
+            // so little is left to do (and to see) once everything is sent.
+            switch newStatus {
+            case .sendingPayload, .installing:
                 if progressTask == nil {
                     progressTask = startInstallProgressPolling(
                         bundleID: app.identifier ?? "",
                         viewModel: viewModel
                     )
                 }
+            default:
+                break
             }
             
             if case .sendingPayload = newStatus, _serverMethod == 1 {
@@ -65,19 +70,19 @@ struct BulkInstallProgressView: View {
             case .completed, .broken(_):
                 progressTask?.cancel()
                 progressTask = nil
-                BackgroundAudioManager.shared.stop()
+                BackgroundAudioManager.shared.stop(for: installer.id.uuidString)
             default:
                 break
             }
         }
         .onAppear(perform: _install)
         .onAppear {
-            BackgroundAudioManager.shared.start()
+            BackgroundAudioManager.shared.start(for: installer.id.uuidString)
         }
         .onDisappear {
             progressTask?.cancel()
             progressTask = nil
-            BackgroundAudioManager.shared.stop()
+            BackgroundAudioManager.shared.stop(for: installer.id.uuidString)
         }
     }
     
@@ -87,12 +92,12 @@ struct BulkInstallProgressView: View {
                 let handler = await ArchiveHandler(app: app, viewModel: viewModel)
                 try await handler.move()
                 
-                let packageUrl = try await handler.archive()
+                let package = try await handler.installPackage()
                 
                 if await _installationMethod == 0 {
                     if let error = await installer.startError { throw error }
                     await MainActor.run {
-                        installer.packageUrl = packageUrl
+                        installer.package = package
                         viewModel.status = .ready
                     }
                     
@@ -108,7 +113,7 @@ struct BulkInstallProgressView: View {
                     }
                 } else if await _installationMethod == 1 {
                     let proxy = await InstallationProxy(viewModel: viewModel)
-                    try await proxy.install(at: packageUrl, suspend: app.identifier == Bundle.main.bundleIdentifier)
+                    try await proxy.install(size: package.size, read: package.read, suspend: app.identifier == Bundle.main.bundleIdentifier)
                 }
                 
             } catch {
@@ -149,7 +154,10 @@ struct BulkInstallProgressView: View {
                     }
                 }
 
-                if hasStarted && rawProgress == 0 {
+                var isSent = false
+                if case .installing = await viewModel.status { isSent = true }
+
+                if hasStarted && isSent && rawProgress == 0 {
                     await MainActor.run {
                         viewModel.installProgress = 1.0
                         viewModel.status = .completed(.success(()))

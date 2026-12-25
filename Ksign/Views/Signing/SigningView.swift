@@ -73,6 +73,11 @@ struct SigningView: View {
 				_customizationProperties(for: app)
 			}
 			.disabled(_isSigning)
+			.task {
+				if let url = Storage.shared.getAppDirectory(for: app) {
+					await HashPreparer.shared.prepare(url)
+				}
+			}
 			.safeAreaInset(edge: .bottom) {
 				if _isSigning {
 					Button() {
@@ -314,8 +319,8 @@ extension SigningView {
 			using: _temporaryOptions,
 			icon: appIcon,
 			certificate: _selectedCert()
-		) { [self] error in
-			if let error {
+		) { [self] result in
+			if case .failure(let error) = result {
 				let ok = UIAlertAction(title: .localized("Dismiss"), style: .cancel) { _ in
 					dismiss()
 				}

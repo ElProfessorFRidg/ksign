@@ -15,7 +15,7 @@ final class AR {
 	private let _data: Data
 	
 	init(with url: URL) throws {
-		_data = try Data(contentsOf: url)
+		_data = try Data(contentsOf: url, options: .mappedIfSafe)
 	}
 	
 	init(data: Data) {
@@ -67,7 +67,8 @@ final class AR {
 			groupId: Int(field(34, 6)) ?? 0,
 			mode: Int(field(40, 8)) ?? 0,
 			size: size,
-			content: _data.subdata(in: content..<(content + size))
+			// A slice, not a copy: the file stays mapped, not loaded.
+			content: _data[content..<(content + size)]
 		)
 	}
 }

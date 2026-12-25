@@ -7,7 +7,6 @@
 
 import Foundation
 import UIKit.UIApplication
-import Zip
 import SwiftUI
 import IDeviceSwift
 
@@ -33,19 +32,36 @@ final class ArchiveHandler: NSObject {
 		_appUrl = appUrl
 	}
 	
-	/// The app as an .ipa. Packaged once and kept next to the app: installing or
-	/// exporting it again reuses that copy as long as no file of the app changed.
-	/// If the app is already being packaged (in the background after signing),
-	/// this waits for that job instead of packaging it twice.
-	/// - Parameter forSharing: an exported .ipa uses the compression level from
-	///   Settings; one for installing is never compressed (see `installLevel`).
-	func archive(forSharing: Bool = false) async throws -> URL {
+	/// The app as an .ipa to install, built while it is sent: nothing is written
+	/// to disk, so it takes neither time nor space.
+	///
+	/// Stored, not compressed: iOS extracts the .ipa while it receives it
+	/// ("Sending Payload"), on one core, and inflating deflated files there is
+	/// slower than reading a bigger package from this device. The idevice method
+	/// uploads the .ipa whole before iOS extracts it.
+	func installPackage() async throws -> StoredPackage {
+		guard let appUrl = _appUrl else {
+			throw SigningFileHandlerError.appNotFound
+		}
+		let isStreamed = UserDefaults.standard.integer(forKey: "Feather.installationMethod") != 1
+		let package = try await Task.detached(priority: .userInitiated) {
+			try StoredPackage(app: appUrl, streamable: isStreamed)
+		}.value
+		let viewModel = self.viewModel
+		await MainActor.run { viewModel.packageProgress = 1 }
+		return package
+	}
+	
+	/// The app as an .ipa file to export, with the compression level from
+	/// Settings. Kept next to the app: exporting it again reuses that copy as
+	/// long as no file of the app changed.
+	func archive() async throws -> URL {
 		guard let appUrl = _appUrl else {
 			throw SigningFileHandlerError.appNotFound
 		}
 		let job = await PackagingQueue.shared.job(
 			for: appUrl,
-			level: forSharing ? Self.getCompressionLevel() : Self.installLevel,
+			level: Self.getCompressionLevel(),
 			// .background is throttled for CPU and disk by iOS, while the user
 			// watches the progress bar.
 			priority: .userInitiated
@@ -103,23 +119,9 @@ final class ArchiveHandler: NSObject {
 		defer { try? fileManager.removeItem(at: workDir) }
 		let package = workDir.appendingPathComponent("Archive.ipa")
 		
-		if level == 0 {
-			try IPAPacker.pack(manifest, to: package, progress: progress)
-		} else {
-			// Compressed packages still go through Zip's deflate.
-			let payloadUrl = workDir.appendingPathComponent("Payload")
-			try fileManager.createDirectoryIfNeeded(at: payloadUrl)
-			try fileManager.cloneItem(at: appUrl, to: payloadUrl.appendingPathComponent(appUrl.lastPathComponent))
-			let zipUrl = workDir.appendingPathComponent("Archive.zip")
-			try Zip.zipFiles(
-				paths: [payloadUrl],
-				zipFilePath: zipUrl,
-				password: nil,
-				compression: ZipCompression.allCases[min(level, ZipCompression.allCases.count - 1)],
-				progress: progress
-			)
-			try fileManager.moveItem(at: zipUrl, to: package)
-		}
+		// ZipCompression: none, fastest, default, smallest.
+		let levels = [0, 1, 6, 9]
+		try IPAPacker.pack(manifest, to: package, level: levels[min(max(level, 0), levels.count - 1)], progress: progress)
 		
 		// The temporary folder is on the same volume: a rename, not a copy.
 		try PackageCache.store(package, as: cached)
@@ -151,19 +153,12 @@ final class ArchiveHandler: NSObject {
 		return dest
 	}
 	
-	/// Packages for installing are stored, not compressed: iOS extracts the
-	/// .ipa while it receives it ("Sending Payload"), on one core, and
-	/// inflating deflated files there is slower than reading a bigger file
-	/// from this device. Packaging stored is also the fast path (IPAPacker).
-	nonisolated static let installLevel = 0
-	
 	nonisolated static func getCompressionLevel() -> Int {
 		UserDefaults.standard.integer(forKey: "Feather.compressionLevel")
 	}
 }
 
-/// One packaging job per app at a time, shared by the background packaging that
-/// follows a signing and by installs or exports started meanwhile.
+/// One packaging job per app at a time, shared by the exports started meanwhile.
 actor PackagingQueue {
 	static let shared = PackagingQueue()
 	
@@ -196,14 +191,6 @@ actor PackagingQueue {
 		}
 		_jobs[key] = job
 		return job
-	}
-	
-	/// Packages a freshly signed app in the background so that installing it
-	/// needs no packaging. Skipped while another job runs (bulk signing), to
-	/// avoid competing disk writes; those apps are packaged on install.
-	func prepare(_ appUrl: URL, level: Int) {
-		guard _jobs.isEmpty else { return }
-		_ = job(for: appUrl, level: level, priority: .utility)
 	}
 	
 	private func _finish(_ key: String) {

@@ -1,0 +1,44 @@
+#pragma once
+#include "archo.h"
+
+class ZMachO
+{
+public:
+	ZMachO();
+	~ZMachO();
+
+public:
+	bool Init(const char* szFile);
+	bool InitV(const char* szPath, ...);
+	bool Free();
+	void PrintInfo();
+	bool CheckSignature() const;
+	bool Sign(ZSignAsset* pSignAsset,
+				bool bForce, 
+				string strBundleId, 
+				string strInfoSHA1, 
+				string strInfoSHA256, 
+				const string& strCodeResourcesData);
+	// Before Sign: hashes made earlier for this file. Must outlive this object.
+	void SetKnown(const ZKnownFile* pKnown);
+	bool InjectDylib(bool bWeakInject, const char* szDylibFile);
+	bool ChangeDylibPath(const char *oldPath, const char *newPath);
+	std::vector<std::string> ListDylibs();
+	void RemoveDylibs(const set<string>& setDylibs);
+
+private:
+	bool OpenFile(const char* szPath);
+	bool CloseFile();
+
+	bool NewArchO(uint8_t* pBase, uint32_t uLength);
+	void FreeArchOes();
+	bool ReallocCodeSignSpace();
+
+private:
+	size_t			m_sSize;
+	string			m_strFile;
+	uint8_t*		m_pBase;
+	bool			m_bCSRealloced;
+	const ZKnownFile*	m_pKnown;
+	vector<ZArchO*> m_arrArchOes;
+};

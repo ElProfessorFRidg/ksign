@@ -52,7 +52,7 @@ struct ExtendedTabbarView: View {
 					}
 				}
 				
-				ForEach(_sources, id: \.identifier) { source in
+				ForEach(_sources, id: \.self) { source in
 					Tab {
 						NavigationStack {
 							SourceAppsView(object: [source], viewModel: viewModel)
@@ -61,7 +61,7 @@ struct ExtendedTabbarView: View {
 						_icon(source.name ?? .localized("Unknown"), iconUrl: source.iconURL)
 					}
 					.swipeActions {
-						Button(String.localized("Delete"), systemImage: "trash", role: .destructive) {
+						SwipeActions.delete {
 							Storage.shared.deleteSource(for: source)
 						}
 					}

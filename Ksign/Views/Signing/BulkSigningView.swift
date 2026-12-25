@@ -35,14 +35,19 @@ struct BulkSigningView: View {
 	@State private var _isFilePickerPresenting = false
 	@State private var _isImagePickerPresenting = false
 	@State private var _isSigning = false
+	@State private var _finishedCount = 0
 	@State private var _selectedPhoto: PhotosPickerItem? = nil
 	@State private var _editingConfigId: String?
 	
 	@Environment(\.dismiss) private var dismiss
 	var apps: [AppInfoPresentable]
+	/// Called once every app is done, just before closing, with the
+	/// identifiers of the signed copies.
+	var onSigned: ([String]) -> Void
 
-	init(apps: [AppInfoPresentable]) {
+	init(apps: [AppInfoPresentable], onSigned: @escaping ([String]) -> Void) {
 		self.apps = apps
+		self.onSigned = onSigned
 		let storedCert = UserDefaults.standard.integer(forKey: "feather.selectedCert")
 		__temporaryCertificate = State(initialValue: storedCert)
 		
@@ -66,7 +71,10 @@ struct BulkSigningView: View {
 				Button {
 					_start()
 				} label: {
-					NBSheetButton(title: .localized("Start Signing"))
+					NBSheetButton(title: _isSigning
+						? "\(String.localized("Signing")) \(_finishedCount)/\(_configs.count)"
+						: .localized("Start Signing")
+					)
 				}
 			}
 			.toolbar {
@@ -118,6 +126,12 @@ struct BulkSigningView: View {
 				}
 			}
 			.disabled(_isSigning)
+			.task {
+				for app in apps {
+					guard let url = Storage.shared.getAppDirectory(for: app) else { continue }
+					await HashPreparer.shared.prepare(url)
+				}
+			}
 			.animation(.smooth, value: _isSigning)
 		}
 	}
@@ -252,24 +266,50 @@ extension BulkSigningView {
 		let generator = UIImpactFeedbackGenerator(style: .light)
 		generator.impactOccurred()
 		_isSigning = true
+		_finishedCount = 0
 
-		
-		for config in _configs {
+		// The screen used to close as soon as the first app was signed. It now
+		// waits for all of them, to hand over the signed copies together.
+		var signed: [Int: String] = [:]
+		var failures: [String] = []
+		for (index, config) in _configs.enumerated() {
 			FR.signPackageFile(
 				config.app,
 				using: config.options,
 				icon: config.icon,
 				certificate: _selectedCert()
-			) { [self] error in
-				if let error {
-					UIAlertController.showAlertWithOk(title: "Error", message: error.localizedDescription)
+			) { [self] result in
+				switch result {
+				case .success(let uuid):
+					signed[index] = uuid
+				case .failure(let error):
+					let name: String = config.app.name ?? .localized("Unknown")
+					failures.append("\(name): \(error.localizedDescription)")
 				}
-				DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
-					NotificationCenter.default.post(name: NSNotification.Name("ksign.bulkSigningFinished"), object: nil)
+				_finishedCount += 1
+				if signed.count + failures.count == _configs.count {
+					_finish(signed: signed.sorted { $0.key < $1.key }.map(\.value), failures: failures)
 				}
-				dismiss()
 			}
 		}
+	}
 
+	private func _finish(signed: [String], failures: [String]) {
+		_isSigning = false
+		// Nothing signed: stay here, the options can be changed and tried again.
+		let close = {
+			guard !signed.isEmpty else { return }
+			onSigned(signed)
+			dismiss()
+		}
+		if failures.isEmpty {
+			close()
+		} else {
+			UIAlertController.showAlertWithOk(
+				title: .localized("Signing"),
+				message: failures.joined(separator: "\n"),
+				action: close
+			)
+		}
 	}
 }

@@ -7,17 +7,20 @@
 //  Why it is fast:
 //  - the archive is mapped, never copied: stored files go straight from the
 //    mapping to write(), deflated ones are inflated from it;
+//  - libdeflate inflates whole files in one call, two to three times faster
+//    than zlib. A big file is inflated straight into its mapped output: it is
+//    never copied, and its pages belong to the file, not to the app's memory;
 //  - the central directory is parsed once, then files are spread over all
 //    cores, largest first, so one big binary does not finish last alone;
-//  - each worker keeps one zlib stream (inflateReset, no re-allocation) and
-//    one output buffer for the whole run;
+//  - each worker keeps one decompressor and one output buffer for the whole run;
 //  - every path is opened relative to the destination folder (openat), so no
 //    path strings are built, and parent folders are created once up front;
-//  - CRC-32 runs on the ARMv8 CRC instructions (ks_crc32).
+//  - CRC-32 runs on the carry-less multiplication of the CPU (ks_crc32).
 //
 
 #include "KSUnzip.h"
 #include "KSCRC32.h"
+#include "libdeflate/libdeflate.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -33,9 +36,8 @@
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <unistd.h>
-#include <zlib.h>
 
-#define KS_OUT_BUFFER (512 * 1024)
+#define KS_OUT_BUFFER (1024 * 1024) // bigger files are inflated into a mapping
 #define KS_MAX_THREADS 16
 #define KS_MAX_LINK 4096
 
@@ -204,72 +206,86 @@ static bool link_stays_inside(const char *path, const char *target) {
 	return true;
 }
 
-/// Inflates or copies one entry into `out` (NULL to write to `fd`). Returns
-/// false after recording the error.
-static bool extract_entry(ks_job *job, ks_entry *e, z_stream *zs, uint8_t *buffer,
-						  int fd, uint8_t *out, size_t out_capacity) {
+/// Reserves `size` bytes for the file. Without it a full disk would only show
+/// when the system writes the mapped pages back, too late to report it.
+/// Returns 0, or an errno value.
+static int reserve(int fd, uint64_t size) {
+#ifdef __APPLE__
+	fstore_t store = { .fst_flags = F_ALLOCATEALL, .fst_posmode = F_PEOFPOSMODE, .fst_offset = 0, .fst_length = (off_t)size };
+	if (fcntl(fd, F_PREALLOCATE, &store) != 0) return errno;
+	return ftruncate(fd, (off_t)size) == 0 ? 0 : errno;
+#else
+	return posix_fallocate(fd, 0, (off_t)size);
+#endif
+}
+
+/// Inflates an entry into `out`, which holds exactly its size, and checks it.
+static bool inflate_entry(ks_job *job, const ks_entry *e, struct libdeflate_decompressor *inflater, uint8_t *out) {
+	size_t consumed = 0, produced = 0;
+	enum libdeflate_result result = libdeflate_deflate_decompress_ex(
+		inflater, job->base + e->data, (size_t)e->csize, out, (size_t)e->usize, &consumed, &produced);
+	if (result != LIBDEFLATE_SUCCESS || produced != e->usize || ks_crc32(0, out, produced) != e->crc) {
+		job_fail(job, KS_UNZIP_CORRUPT, "%s is damaged", e->path);
+		return false;
+	}
+	return true;
+}
+
+static bool fail_write(ks_job *job, const ks_entry *e, int error) {
+	job_fail(job, KS_UNZIP_IO, "Cannot write %s: %s", e->path, strerror(error));
+	return false;
+}
+
+/// Writes one file to `fd`. Returns false after recording the error.
+static bool extract_file(ks_job *job, const ks_entry *e, struct libdeflate_decompressor *inflater, uint8_t *buffer, int fd) {
 	const uint8_t *src = job->base + e->data;
-	uint32_t crc = 0;
-	uint64_t written = 0;
 
 	if (e->method == 0) {
+		uint32_t crc = 0;
 		uint64_t left = e->usize;
 		while (left) {
 			if (job_stopped(job)) return false;
 			size_t n = left > KS_OUT_BUFFER ? KS_OUT_BUFFER : (size_t)left;
 			crc = ks_crc32(crc, src, n);
-			if (out) {
-				if (written + n > out_capacity) goto corrupt;
-				memcpy(out + written, src, n);
-			} else if (!write_all(fd, src, n)) {
-				goto io;
-			}
+			if (!write_all(fd, src, n)) return fail_write(job, e, errno);
 			src += n;
 			left -= n;
-			written += n;
-			if (!out) job_advance(job, n);
+			job_advance(job, n);
 		}
-	} else {
-		if (inflateReset(zs) != Z_OK) goto corrupt;
-		uint64_t left = e->csize;
-		zs->next_in = (Bytef *)src;
-		zs->avail_in = 0;
-		for (;;) {
-			if (job_stopped(job)) return false;
-			if (zs->avail_in == 0 && left) {
-				uInt n = left > UINT_MAX ? UINT_MAX : (uInt)left;
-				zs->avail_in = n;
-				left -= n;
-			}
-			zs->next_out = buffer;
-			zs->avail_out = KS_OUT_BUFFER;
-			int result = inflate(zs, Z_NO_FLUSH);
-			size_t produced = KS_OUT_BUFFER - zs->avail_out;
-			if (written + produced > e->usize) goto corrupt; // sizes lie: stop a zip bomb early
-			if (produced) {
-				crc = ks_crc32(crc, buffer, produced);
-				if (out) {
-					memcpy(out + written, buffer, produced);
-				} else if (!write_all(fd, buffer, produced)) {
-					goto io;
-				}
-				written += produced;
-				if (!out) job_advance(job, produced);
-			}
-			if (result == Z_STREAM_END) break;
-			if (result == Z_BUF_ERROR && zs->avail_in == 0 && left == 0) goto corrupt; // truncated
-			if (result != Z_OK && result != Z_BUF_ERROR) goto corrupt;
+		if (crc != e->crc) {
+			job_fail(job, KS_UNZIP_CORRUPT, "%s is damaged", e->path);
+			return false;
 		}
+		return true;
 	}
-	if (written != e->usize || crc != e->crc) goto corrupt;
-	return true;
 
-corrupt:
-	job_fail(job, KS_UNZIP_CORRUPT, "%s is damaged", e->path);
-	return false;
-io:
-	job_fail(job, KS_UNZIP_IO, "Cannot write %s: %s", e->path, strerror(errno));
-	return false;
+	// Deflate cannot shrink data more than 1032 times: a size beyond that lies.
+	// Checked before reserving the disk space.
+	if (e->usize / 1032 > e->csize) {
+		job_fail(job, KS_UNZIP_CORRUPT, "%s is damaged", e->path);
+		return false;
+	}
+
+	if (e->usize <= KS_OUT_BUFFER) {
+		if (!inflate_entry(job, e, inflater, buffer)) return false;
+		if (!write_all(fd, buffer, (size_t)e->usize)) return fail_write(job, e, errno);
+	} else {
+		size_t size = (size_t)e->usize;
+		int error = reserve(fd, e->usize);
+		if (error == ENOSPC || error == EDQUOT || error == EFBIG) return fail_write(job, e, error);
+		uint8_t *out = error ? MAP_FAILED : mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+		bool mapped = out != MAP_FAILED;
+		if (!mapped) { // a volume that cannot do it: through memory
+			out = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+			if (out == MAP_FAILED) return fail_write(job, e, errno);
+		}
+		bool ok = inflate_entry(job, e, inflater, out);
+		if (ok && !mapped && !write_all(fd, out, size)) ok = fail_write(job, e, errno);
+		munmap(out, size);
+		if (!ok) return false;
+	}
+	job_advance(job, e->usize);
+	return true;
 }
 
 typedef struct {
@@ -279,30 +295,27 @@ typedef struct {
 static void *worker(void *arg) {
 	ks_job *job = ((ks_worker_arg *)arg)->job;
 	uint8_t *buffer = malloc(KS_OUT_BUFFER);
-	z_stream zs;
-	memset(&zs, 0, sizeof zs);
-	if (!buffer || inflateInit2(&zs, -MAX_WBITS) != Z_OK) {
+	struct libdeflate_decompressor *inflater = libdeflate_alloc_decompressor();
+	if (!buffer || !inflater) {
 		job_fail(job, KS_UNZIP_IO, "Out of memory");
-		free(buffer);
-		return NULL;
+		goto out;
 	}
 	for (;;) {
 		size_t index = atomic_fetch_add_explicit(&job->next, 1, memory_order_relaxed);
 		if (index >= job->count || job_stopped(job)) break;
 		ks_entry *e = job->files[index];
-		int fd = openat(job->dir, e->path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, e->mode);
+		// Readable too: big files are mapped.
+		int fd = openat(job->dir, e->path, O_RDWR | O_CREAT | O_TRUNC | O_CLOEXEC, e->mode);
 		if (fd < 0) {
 			job_fail(job, KS_UNZIP_IO, "Cannot create %s: %s", e->path, strerror(errno));
 			break;
 		}
-		bool ok = extract_entry(job, e, &zs, buffer, fd, NULL, 0);
-		if (close(fd) != 0 && ok) {
-			job_fail(job, KS_UNZIP_IO, "Cannot write %s: %s", e->path, strerror(errno));
-			ok = false;
-		}
+		bool ok = extract_file(job, e, inflater, buffer, fd);
+		if (close(fd) != 0 && ok) ok = fail_write(job, e, errno);
 		if (!ok) break;
 	}
-	inflateEnd(&zs);
+out:
+	libdeflate_free_decompressor(inflater);
 	free(buffer);
 	return NULL;
 }
@@ -552,17 +565,21 @@ int ks_unzip(const char *archive, const char *destination, int threads,
 		ks_entry *e = &entries[i];
 		if (e->kind != KIND_LINK) continue;
 		char target[KS_MAX_LINK + 1];
-		z_stream zs;
-		memset(&zs, 0, sizeof zs);
-		uint8_t *buffer = malloc(KS_OUT_BUFFER);
-		bool ok = buffer && inflateInit2(&zs, -MAX_WBITS) == Z_OK;
-		ok = ok && extract_entry(&job, e, &zs, buffer, -1, (uint8_t *)target, KS_MAX_LINK);
-		inflateEnd(&zs);
-		free(buffer);
-		if (!ok) {
-			code = atomic_load(&job.status);
-			if (code == KS_UNZIP_OK) code = fail(message, message_length, KS_UNZIP_IO, "Out of memory");
-			goto out;
+		if (e->method == 0) {
+			memcpy(target, base + e->data, (size_t)e->usize); // both checked by parse()
+			if (ks_crc32(0, target, (size_t)e->usize) != e->crc) {
+				code = fail(message, message_length, KS_UNZIP_CORRUPT, "%s is damaged", e->path);
+				goto out;
+			}
+		} else {
+			struct libdeflate_decompressor *inflater = libdeflate_alloc_decompressor();
+			bool ok = inflater && inflate_entry(&job, e, inflater, (uint8_t *)target);
+			libdeflate_free_decompressor(inflater);
+			if (!ok) {
+				code = atomic_load(&job.status);
+				if (code == KS_UNZIP_OK) code = fail(message, message_length, KS_UNZIP_IO, "Out of memory");
+				goto out;
+			}
 		}
 		target[e->usize] = 0;
 		if (memchr(target, 0, e->usize) || !link_stays_inside(e->path, target)) {

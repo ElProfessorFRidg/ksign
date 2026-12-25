@@ -5,14 +5,13 @@
 
 import Foundation
 
-/// Writes an IPA (a ZIP with `Payload/<App>.app/...`) with stored, uncompressed
-/// entries, straight from the app folder.
+/// Writes an IPA (a ZIP with `Payload/<App>.app/...`) straight from the app
+/// folder, without copying it first.
 ///
-/// Compared with zipping a copied `Payload` folder through minizip at level 0:
-/// no copy of the app, one read and one write per file with 4 MB buffers
-/// (minizip reads 16 KB at a time and still runs every byte through deflate),
-/// and CRC-32 computed by the CPU's CRC instructions. ZIP64 records are added
-/// only when the archive needs them (over 4 GB or 65,535 entries).
+/// Stored entries have sizes known up front: all cores write their own 4 MB of
+/// the archive at the same time (see `StoredPackage`). Compressed ones are deflated on all cores, 1 MB each,
+/// and written in order. ZIP64 records are added only when the archive needs
+/// them (over 4 GB or 65,535 entries).
 enum IPAPacker {
 	struct Entry {
 		/// Path inside the archive; directories end with "/".
@@ -108,25 +107,27 @@ enum IPAPacker {
 
 	// MARK: Pack
 
+	/// - Parameters:
+	///   - streamable: see `StoredPackage`.
+	///   - level: 0 stores the files, 1 (fast) to 9 (small) compresses them. A
+	///     streamable package is always stored.
+	///   - progress: called from any thread, never twice at once, only upwards.
 	static func pack(
 		_ manifest: Manifest,
 		to output: URL,
+		streamable: Bool = false,
+		level: Int = 0,
 		progress: ((Double) -> Void)? = nil
 	) throws {
 		let writer = try Writer(path: output.path)
-		var central: [CentralRecord] = []
-		central.reserveCapacity(manifest.entries.count)
-		var done: UInt64 = 0
-		let total = max(manifest.totalBytes, 1)
-
 		do {
-			for entry in manifest.entries {
-				let record = try writer.addEntry(entry)
-				central.append(record)
-				done += entry.size
-				progress?(Double(done) / Double(total))
+			if level > 0 && !streamable {
+				let meter = Meter(total: manifest.totalBytes, progress: progress)
+				try writer.writeCompressed(manifest.entries, level: min(level, 9), meter: meter)
+			} else {
+				let package = try StoredPackage(manifest, streamable: streamable)
+				try writer.writeStored(package, meter: Meter(total: package.size, progress: progress))
 			}
-			try writer.finish(central)
 		} catch {
 			writer.close()
 			unlink(output.path)
@@ -136,45 +137,246 @@ enum IPAPacker {
 		progress?(1)
 	}
 
-	// MARK: Writer
-
-	struct CentralRecord {
-		let name: [UInt8]
-		let crc: UInt32
-		let size: UInt64
-		let offset: UInt64
-		let mode: mode_t
-		let isDirectory: Bool
-		let dosTime: UInt16
-		let dosDate: UInt16
-		let utf8: Bool
+	/// The entries in the order of the archive, each with its place in it.
+	static func records(_ manifest: Manifest, streamable: Bool) throws -> [Record] {
+		var records: [Record] = []
+		records.reserveCapacity(manifest.entries.count + 2)
+		var offset: UInt64 = 0
+		func add(_ entry: Entry, contents: [UInt8]? = nil) throws {
+			let record = Record(
+				entry: entry,
+				contents: try contents ?? linkTarget(entry),
+				modeField: streamable ? StreamingZip.modeField(for: entry.mode) : [],
+				offset: offset
+			)
+			records.append(record)
+			offset = record.end
+		}
+		if streamable {
+			let modified = manifest.entries.first?.modified ?? 0
+			let metadata = try StreamingZip.metadata(for: manifest)
+			try add(Entry(name: StreamingZip.folder, path: "", mode: StreamingZip.directoryMode, size: 0, modified: modified))
+			try add(
+				Entry(name: StreamingZip.metadataName, path: "", mode: StreamingZip.fileMode, size: UInt64(metadata.count), modified: modified),
+				contents: metadata
+			)
+		}
+		for entry in manifest.entries { try add(entry) }
+		return records
 	}
 
-	private static let bufferSize = 4 << 20
+	/// A symlink is stored as its target, with the link mode in the attributes.
+	private static func linkTarget(_ entry: Entry) throws -> [UInt8]? {
+		guard entry.isSymlink else { return nil }
+		var target = [UInt8](repeating: 0, count: Int(PATH_MAX))
+		let length = target.withUnsafeMutableBytes { raw in
+			readlink(entry.path, raw.baseAddress!.assumingMemoryBound(to: CChar.self), raw.count)
+		}
+		guard length >= 0 else { throw PackError.unreadable(entry.path, errno) }
+		guard UInt64(length) == entry.size else { throw PackError.unreadable(entry.path, EIO) }
+		return Array(target[0..<length])
+	}
+
+	// MARK: Streaming
+
+	/// Apple's streamable ZIP, the layout of App Store packages. iOS extracts an
+	/// .ipa while it downloads it only if it starts with this metadata record.
+	/// Without it, iOS writes the whole .ipa to disk, then reads it again to
+	/// extract it: every byte is written twice.
+	enum StreamingZip {
+		static let folder = "META-INF/"
+		static let metadataName = "META-INF/com.apple.ZipMetadata.plist"
+		static let directoryMode: mode_t = S_IFDIR | 0o755
+		static let fileMode: mode_t = S_IFREG | 0o644
+
+		static func metadata(for manifest: Manifest) throws -> [UInt8] {
+			let values: [String: Any] = [
+				"Version": 2,
+				// Without META-INF and this file, as in Apple's own archives. iOS
+				// ends the extraction by this count: it has to be exact.
+				"RecordCount": manifest.entries.count,
+				"TotalUncompressedBytes": manifest.totalBytes,
+				// Signed 16-bit values, as in Apple's own packages.
+				"StandardDirectoryPerms": Int(Int16(truncatingIfNeeded: directoryMode)),
+				"StandardFilePerms": Int(Int16(truncatingIfNeeded: fileMode)),
+			]
+			return Array(try PropertyListSerialization.data(fromPropertyList: values, format: .xml, options: 0))
+		}
+
+		/// Local headers have no room for the mode, and the central directory
+		/// comes too late: entries with another mode than the standard ones
+		/// (executables, symlinks) carry it in an extra field.
+		static func modeField(for mode: mode_t) -> [UInt8] {
+			let isDirectory = mode & S_IFMT == S_IFDIR
+			guard mode != (isDirectory ? directoryMode : fileMode) else { return [] }
+			var field = ByteWriter()
+			field.bytes(Array("SZ".utf8))
+			field.u16(2)
+			field.u16(UInt16(truncatingIfNeeded: mode))
+			return field.data
+		}
+	}
+
+	// MARK: Writer
+
+	/// One entry of the archive.
+	struct Record {
+		let entry: Entry
+		let name: [UInt8]
+		/// Written instead of the file at `entry.path`.
+		let contents: [UInt8]?
+		let modeField: [UInt8]
+		/// Where its local header starts.
+		var offset: UInt64
+		var isDeflated = false
+		var crc: UInt32 = 0
+		/// Bytes of its data in the archive.
+		var packedSize: UInt64
+
+		init(entry: Entry, contents: [UInt8]?, modeField: [UInt8], offset: UInt64) {
+			self.entry = entry
+			self.name = Array(entry.name.utf8)
+			self.contents = contents
+			self.modeField = modeField
+			self.offset = offset
+			self.packedSize = entry.size
+		}
+
+		/// Incompressible data grows a little when deflated.
+		var needsZip64: Bool {
+			(isDeflated ? entry.size + entry.size / 500 + 4096 : entry.size) >= IPAPacker.zip64Limit
+		}
+		var headerSize: Int { 30 + name.count + (needsZip64 ? 20 : 0) + modeField.count }
+		var dataOffset: UInt64 { offset + UInt64(headerSize) }
+		var end: UInt64 { dataOffset + packedSize }
+		var flags: UInt16 { name.contains { $0 >= 0x80 } ? 0x0800 : 0 }
+
+		func localHeader() -> [UInt8] {
+			let (dosTime, dosDate) = IPAPacker.dosDateTime(entry.modified)
+			var header = ByteWriter()
+			header.u32(0x0403_4B50)
+			header.u16(needsZip64 ? 45 : 20)
+			header.u16(flags)
+			header.u16(isDeflated ? 8 : 0)
+			header.u16(dosTime)
+			header.u16(dosDate)
+			header.u32(crc)
+			header.u32(needsZip64 ? 0xFFFF_FFFF : UInt32(packedSize))
+			header.u32(needsZip64 ? 0xFFFF_FFFF : UInt32(entry.size))
+			header.u16(UInt16(name.count))
+			header.u16((needsZip64 ? 20 : 0) + UInt16(modeField.count))
+			header.bytes(name)
+			if needsZip64 {
+				header.u16(0x0001)
+				header.u16(16)
+				header.u64(entry.size)
+				header.u64(packedSize)
+			}
+			header.bytes(modeField)
+			return header.data
+		}
+	}
+
+	/// Bytes of the archive, or of a file to compress, that one core takes.
+	private static let regionSize = 4 << 20
+	private static let partSize = 1 << 20
+	private static let historySize = 32 << 10
 	/// Sizes and offsets from this value on are written as ZIP64. Lowered by the tests.
 	static var zip64Limit: UInt64 = 0xFFFF_FFFF
 
-	/// Sequential writer with one 4 MB buffer that file data is read straight into.
-	final class Writer {
-		private let fd: Int32
-		private let buffer: UnsafeMutableRawPointer
-		private var count = 0
-		/// File offset of `buffer[0]`.
-		private var flushed: UInt64 = 0
-		private var isClosed = false
+	private final class Meter: @unchecked Sendable {
+		private let _lock = NSLock()
+		private let _total: UInt64
+		private let _progress: ((Double) -> Void)?
+		private var _done: UInt64 = 0
 
-		var offset: UInt64 { flushed + UInt64(count) }
+		init(total: UInt64, progress: ((Double) -> Void)?) {
+			_total = max(total, 1)
+			_progress = progress
+		}
+
+		func add(_ bytes: UInt64) {
+			guard let _progress else { return }
+			_lock.lock(); defer { _lock.unlock() }
+			_done += bytes
+			_progress(min(Double(_done) / Double(_total), 1))
+		}
+	}
+
+	/// Runs `count` jobs on all cores. The first error stops the others.
+	static func parallel(_ count: Int, _ job: (Int) throws -> Void) throws {
+		let lock = NSLock()
+		var failure: Error?
+		DispatchQueue.concurrentPerform(iterations: count) { index in
+			lock.lock()
+			let stopped = failure != nil
+			lock.unlock()
+			guard !stopped else { return }
+			do {
+				try job(index)
+			} catch {
+				lock.lock(); defer { lock.unlock() }
+				if failure == nil { failure = error }
+			}
+		}
+		if let failure { throw failure }
+	}
+
+	/// Buffers handed from one job to the next, one per core at most.
+	final class Buffers: @unchecked Sendable {
+		private let _lock = NSLock()
+		private let _size: Int
+		private var _free: [UnsafeMutableRawPointer] = []
+
+		init(size: Int) { _size = size }
+		deinit { _free.forEach { $0.deallocate() } }
+
+		func use<T>(_ body: (UnsafeMutableRawPointer) throws -> T) rethrows -> T {
+			_lock.lock()
+			let kept = _free.popLast()
+			_lock.unlock()
+			let buffer = kept ?? .allocate(byteCount: _size, alignment: 16384)
+			defer {
+				_lock.lock()
+				_free.append(buffer)
+				_lock.unlock()
+			}
+			return try body(buffer)
+		}
+	}
+
+	static func withFile<T>(_ path: String, _ body: (Int32) throws -> T) throws -> T {
+		let file = open(path, O_RDONLY | O_CLOEXEC)
+		guard file >= 0 else { throw PackError.unreadable(path, errno) }
+		defer { Darwin_close(file) }
+		return try body(file)
+	}
+
+	/// Reads exactly `count` bytes of a file at `offset`.
+	static func read(_ fd: Int32, _ path: String, into buffer: UnsafeMutableRawPointer, count: Int, at offset: UInt64) throws {
+		var done = 0
+		while done < count {
+			let got = pread(fd, buffer + done, count - done, off_t(offset) + off_t(done))
+			if got < 0 {
+				if errno == EINTR { continue }
+				throw PackError.unreadable(path, errno)
+			}
+			// The file shrank while packing: the size in the header would be wrong.
+			guard got > 0 else { throw PackError.unreadable(path, EIO) }
+			done += got
+		}
+	}
+
+	private final class Writer: @unchecked Sendable {
+		private let fd: Int32
+		private var isClosed = false
 
 		init(path: String) throws {
 			fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0o644)
 			guard fd >= 0 else { throw PackError.writeFailed(errno) }
-			buffer = UnsafeMutableRawPointer.allocate(byteCount: IPAPacker.bufferSize, alignment: 16)
 		}
 
-		deinit {
-			close()
-			buffer.deallocate()
-		}
+		deinit { close() }
 
 		func close() {
 			guard !isClosed else { return }
@@ -182,217 +384,222 @@ enum IPAPacker {
 			Darwin_close(fd)
 		}
 
-		private func flush() throws {
-			var start = 0
-			while start < count {
-				let written = write(fd, buffer + start, count - start)
+		private func write(_ bytes: UnsafeRawPointer, _ count: Int, at offset: UInt64) throws {
+			var done = 0
+			while done < count {
+				let written = pwrite(fd, bytes + done, count - done, off_t(offset) + off_t(done))
 				if written < 0 {
 					if errno == EINTR { continue }
 					throw PackError.writeFailed(errno)
 				}
-				start += written
+				done += written
 			}
-			flushed += UInt64(count)
-			count = 0
 		}
 
-		private func append(_ bytes: [UInt8]) throws {
+		private func write(_ bytes: [UInt8], at offset: UInt64) throws {
 			try bytes.withUnsafeBytes { raw in
-				var source = raw.baseAddress!
-				var remaining = raw.count
-				while remaining > 0 {
-					if count == IPAPacker.bufferSize { try flush() }
-					let chunk = min(remaining, IPAPacker.bufferSize - count)
-					(buffer + count).copyMemory(from: source, byteCount: chunk)
-					count += chunk
-					source += chunk
-					remaining -= chunk
-				}
+				guard let base = raw.baseAddress else { return }
+				try write(base, raw.count, at: offset)
 			}
 		}
 
-		/// Writes over bytes already written: in the buffer if still there, on disk otherwise.
-		private func patch(at position: UInt64, _ bytes: [UInt8]) throws {
-			// Part already on disk (the header can straddle a flush)...
-			let onDisk = position < flushed ? Int(min(UInt64(bytes.count), flushed - position)) : 0
-			if onDisk > 0 {
-				let result = bytes.withUnsafeBytes { pwrite(fd, $0.baseAddress!, onDisk, off_t(position)) }
-				guard result == onDisk else { throw PackError.writeFailed(errno) }
-			}
-			// ...and the rest still in the buffer.
-			if onDisk < bytes.count {
-				let start = Int(position + UInt64(onDisk) - flushed)
-				bytes.withUnsafeBytes { raw in
-					(buffer + start).copyMemory(from: raw.baseAddress! + onDisk, byteCount: raw.count - onDisk)
-				}
-			}
-		}
+		// MARK: Stored
 
-		func addEntry(_ entry: Entry) throws -> CentralRecord {
-			let name = Array(entry.name.utf8)
-			let utf8 = name.contains { $0 >= 0x80 }
-			let (dosTime, dosDate) = IPAPacker.dosDateTime(entry.modified)
-			let headerOffset = offset
-			// Sizes are known up front; only the CRC is patched in after the data.
-			let needsZip64 = entry.size >= IPAPacker.zip64Limit
-
-			var header = ByteWriter()
-			header.u32(0x0403_4B50)
-			header.u16(needsZip64 ? 45 : 20)
-			header.u16(utf8 ? 0x0800 : 0)
-			header.u16(0) // stored
-			header.u16(dosTime)
-			header.u16(dosDate)
-			header.u32(0) // CRC, patched below
-			header.u32(needsZip64 ? 0xFFFF_FFFF : UInt32(entry.size))
-			header.u32(needsZip64 ? 0xFFFF_FFFF : UInt32(entry.size))
-			header.u16(UInt16(name.count))
-			header.u16(needsZip64 ? 20 : 0)
-			header.bytes(name)
-			if needsZip64 {
-				header.u16(0x0001)
-				header.u16(16)
-				header.u64(entry.size)
-				header.u64(entry.size)
-			}
-			try append(header.data)
-
-			var crc: UInt32 = 0
-			if entry.isSymlink {
-				// A symlink is stored as its target, with the link mode in the attributes.
-				var target = [UInt8](repeating: 0, count: Int(PATH_MAX))
-				let length = target.withUnsafeMutableBytes { raw in
-					readlink(entry.path, raw.baseAddress!.assumingMemoryBound(to: CChar.self), raw.count)
-				}
-				guard length >= 0 else { throw PackError.unreadable(entry.path, errno) }
-				let bytes = Array(target[0..<length])
-				guard UInt64(bytes.count) == entry.size else { throw PackError.unreadable(entry.path, EIO) }
-				crc = bytes.withUnsafeBytes { ks_crc32(0, $0.baseAddress, $0.count) }
-				try append(bytes)
-			} else if !entry.isDirectory {
-				crc = try copyFile(entry)
-			}
-
-			if crc != 0 {
-				try patch(at: headerOffset + 14, ByteWriter.le32(crc))
-			}
-
-			return CentralRecord(
-				name: name,
-				crc: crc,
-				size: entry.size,
-				offset: headerOffset,
-				mode: entry.mode,
-				isDirectory: entry.isDirectory,
-				dosTime: dosTime,
-				dosDate: dosDate,
-				utf8: utf8
+		func writeStored(_ package: StoredPackage, meter: Meter) throws {
+			let end = package.size
+			// Room for everything first: a full disk fails now, and the regions
+			// do not land in pieces all over the disk.
+			#if canImport(Darwin)
+			var store = fstore_t(
+				fst_flags: UInt32(F_ALLOCATEALL), fst_posmode: F_PEOFPOSMODE,
+				fst_offset: 0, fst_length: off_t(end), fst_bytesalloc: 0
 			)
-		}
+			if end > 0, fcntl(fd, F_PREALLOCATE, &store) != 0, errno == ENOSPC { throw PackError.writeFailed(ENOSPC) }
+			#endif
+			guard ftruncate(fd, off_t(end)) == 0 else { throw PackError.writeFailed(errno) }
 
-		/// Reads the file into the output buffer and checksums it there: no extra copy.
-		private func copyFile(_ entry: Entry) throws -> UInt32 {
-			let input = open(entry.path, O_RDONLY)
-			guard input >= 0 else { throw PackError.unreadable(entry.path, errno) }
-			defer { Darwin_close(input) }
-
-			var crc: UInt32 = 0
-			var remaining = entry.size
-			while remaining > 0 {
-				if count == IPAPacker.bufferSize { try flush() }
-				let room = min(UInt64(IPAPacker.bufferSize - count), remaining)
-				let got = read(input, buffer + count, Int(room))
-				if got < 0 {
-					if errno == EINTR { continue }
-					throw PackError.unreadable(entry.path, errno)
+			let region = UInt64(IPAPacker.regionSize)
+			let regions = Int((end + region - 1) / region)
+			let buffers = Buffers(size: IPAPacker.regionSize)
+			try IPAPacker.parallel(regions) { index in
+				let start = UInt64(index) * region
+				let count = Int(min(region, end - start))
+				try buffers.use { buffer in
+					try package.read(into: buffer, count: count, at: start)
+					try write(buffer, count, at: start)
 				}
-				// The file shrank while packing: the size in the header would be wrong.
-				guard got > 0 else { throw PackError.unreadable(entry.path, EIO) }
-				crc = ks_crc32(crc, buffer + count, got)
-				count += got
-				remaining -= UInt64(got)
+				meter.add(UInt64(count))
 			}
-			return crc
 		}
 
-		func finish(_ records: [CentralRecord]) throws {
-			let centralStart = offset
-			for record in records {
-				let sizeOverflow = record.size >= IPAPacker.zip64Limit
-				let offsetOverflow = record.offset >= IPAPacker.zip64Limit
-				let zip64 = sizeOverflow || offsetOverflow
-				var extra = ByteWriter()
-				if zip64 {
-					var fields = ByteWriter()
-					if sizeOverflow {
-						fields.u64(record.size)
-						fields.u64(record.size)
+		// MARK: Compressed
+
+		private struct Part {
+			let record: Int
+			let start: UInt64
+			let length: Int
+			let isLast: Bool
+		}
+
+		func writeCompressed(_ entries: [Entry], level: Int, meter: Meter) throws {
+			var records: [Record] = []
+			var parts: [Part] = []
+			for entry in entries {
+				var record = Record(entry: entry, contents: try IPAPacker.linkTarget(entry), modeField: [], offset: 0)
+				if let contents = record.contents {
+					record.crc = contents.withUnsafeBytes { ks_crc32(0, $0.baseAddress, $0.count) }
+				}
+				record.isDeflated = record.contents == nil && !entry.isDirectory && entry.size > 0
+				if record.isDeflated {
+					record.packedSize = 0
+					var start: UInt64 = 0
+					while start < entry.size {
+						let length = min(entry.size - start, UInt64(IPAPacker.partSize))
+						parts.append(Part(record: records.count, start: start, length: Int(length), isLast: start + length == entry.size))
+						start += length
 					}
-					if offsetOverflow { fields.u64(record.offset) }
-					extra.u16(0x0001)
-					extra.u16(UInt16(fields.data.count))
-					extra.bytes(fields.data)
 				}
-
-				let type: UInt32 = record.isDirectory ? 0x10 : 0
-				var header = ByteWriter()
-				header.u32(0x0201_4B50)
-				header.u16((3 << 8) | (zip64 ? 45 : 20)) // made by UNIX: keeps permissions
-				header.u16(zip64 ? 45 : 20)
-				header.u16(record.utf8 ? 0x0800 : 0)
-				header.u16(0)
-				header.u16(record.dosTime)
-				header.u16(record.dosDate)
-				header.u32(record.crc)
-				header.u32(sizeOverflow ? 0xFFFF_FFFF : UInt32(record.size))
-				header.u32(sizeOverflow ? 0xFFFF_FFFF : UInt32(record.size))
-				header.u16(UInt16(record.name.count))
-				header.u16(UInt16(extra.data.count))
-				header.u16(0) // comment
-				header.u16(0) // disk
-				header.u16(0) // internal attributes
-				header.u32((UInt32(record.mode) << 16) | type)
-				header.u32(offsetOverflow ? 0xFFFF_FFFF : UInt32(record.offset))
-				header.bytes(record.name)
-				header.bytes(extra.data)
-				try append(header.data)
+				records.append(record)
 			}
-			let centralSize = offset - centralStart
-			let entryCount = UInt64(records.count)
-			let needsZip64 = entryCount >= 0xFFFF
-				|| centralStart >= IPAPacker.zip64Limit
-				|| centralSize >= IPAPacker.zip64Limit
 
-			var end = ByteWriter()
-			if needsZip64 {
-				let recordStart = offset
-				end.u32(0x0606_4B50)
-				end.u64(44)
-				end.u16((3 << 8) | 45)
-				end.u16(45)
-				end.u32(0)
-				end.u32(0)
-				end.u64(entryCount)
-				end.u64(entryCount)
-				end.u64(centralSize)
-				end.u64(centralStart)
-				// Locator
-				end.u32(0x0706_4B50)
-				end.u32(0)
-				end.u64(recordStart)
-				end.u32(1)
+			// A few parts per core at a time: each batch is written in order
+			// before the next one, so memory stays bounded.
+			let batch = max(ProcessInfo.processInfo.activeProcessorCount, 1) * 4
+			let capacity = ks_deflate_bound(IPAPacker.partSize)
+			let inputs = Buffers(size: IPAPacker.historySize + IPAPacker.partSize)
+			let output = UnsafeMutableRawPointer.allocate(byteCount: capacity * batch, alignment: 16384)
+			defer { output.deallocate() }
+
+			var offset: UInt64 = 0
+			var nextRecord = 0
+			/// Places the entries that come before `record`: they are complete.
+			func place(upTo record: Int) throws {
+				while nextRecord < record {
+					records[nextRecord].offset = offset
+					offset = records[nextRecord].end
+					try write(records[nextRecord].localHeader(), at: records[nextRecord].offset)
+					if let contents = records[nextRecord].contents {
+						try write(contents, at: records[nextRecord].dataOffset)
+					}
+					nextRecord += 1
+				}
 			}
-			end.u32(0x0605_4B50)
-			end.u16(0)
-			end.u16(0)
-			end.u16(needsZip64 ? 0xFFFF : UInt16(entryCount))
-			end.u16(needsZip64 ? 0xFFFF : UInt16(entryCount))
-			end.u32(centralSize >= IPAPacker.zip64Limit ? 0xFFFF_FFFF : UInt32(centralSize))
-			end.u32(centralStart >= IPAPacker.zip64Limit ? 0xFFFF_FFFF : UInt32(centralStart))
-			end.u16(0)
-			try append(end.data)
-			try flush()
+
+			var first = 0
+			while first < parts.count {
+				let count = min(batch, parts.count - first)
+				var results = [(size: Int, crc: UInt32)](repeating: (0, 0), count: count)
+				let lock = NSLock()
+				let paths = records.map(\.entry.path)
+				try IPAPacker.parallel(count) { index in
+					let part = parts[first + index]
+					let path = paths[part.record]
+					let history = Int(min(part.start, UInt64(IPAPacker.historySize)))
+					let result: (Int, UInt32) = try inputs.use { buffer in
+						try IPAPacker.withFile(path) { input in
+							try IPAPacker.read(input, path, into: buffer, count: history + part.length, at: part.start - UInt64(history))
+						}
+						let size = ks_deflate_part(
+							buffer + history, part.length, history, part.isLast, Int32(level),
+							output + index * capacity, capacity
+						)
+						guard size > 0 else { throw PackError.writeFailed(ENOMEM) }
+						return (size, ks_crc32(0, buffer + history, part.length))
+					}
+					lock.lock()
+					results[index] = result
+					lock.unlock()
+					meter.add(UInt64(part.length))
+				}
+				for index in 0..<count {
+					let part = parts[first + index]
+					try place(upTo: part.record)
+					records[part.record].offset = offset
+					let position = records[part.record].end
+					try write(output + index * capacity, results[index].size, at: position)
+					records[part.record].packedSize += UInt64(results[index].size)
+					records[part.record].crc = ks_crc32_combine(records[part.record].crc, results[index].crc, UInt64(part.length))
+				}
+				first += count
+			}
+			try place(upTo: records.count)
+			try write(IPAPacker.centralDirectory(records, at: offset), at: offset)
 		}
+	}
+
+	/// The central directory and the end records, written at `start`.
+	static func centralDirectory(_ records: [Record], at start: UInt64) -> [UInt8] {
+		var out = ByteWriter()
+		out.data.reserveCapacity(records.reduce(100) { $0 + 80 + $1.name.count })
+		for record in records {
+			let sizeOverflow = record.needsZip64
+			let offsetOverflow = record.offset >= zip64Limit
+			let zip64 = sizeOverflow || offsetOverflow
+			var extra = ByteWriter()
+			if zip64 {
+				var fields = ByteWriter()
+				if sizeOverflow {
+					fields.u64(record.entry.size)
+					fields.u64(record.packedSize)
+				}
+				if offsetOverflow { fields.u64(record.offset) }
+				extra.u16(0x0001)
+				extra.u16(UInt16(fields.data.count))
+				extra.bytes(fields.data)
+			}
+
+			let (dosTime, dosDate) = dosDateTime(record.entry.modified)
+			let type: UInt32 = record.entry.isDirectory ? 0x10 : 0
+			out.u32(0x0201_4B50)
+			out.u16((3 << 8) | (zip64 ? 45 : 20)) // made by UNIX: keeps permissions
+			out.u16(zip64 ? 45 : 20)
+			out.u16(record.flags)
+			out.u16(record.isDeflated ? 8 : 0)
+			out.u16(dosTime)
+			out.u16(dosDate)
+			out.u32(record.crc)
+			out.u32(sizeOverflow ? 0xFFFF_FFFF : UInt32(record.packedSize))
+			out.u32(sizeOverflow ? 0xFFFF_FFFF : UInt32(record.entry.size))
+			out.u16(UInt16(record.name.count))
+			out.u16(UInt16(extra.data.count))
+			out.u16(0) // comment
+			out.u16(0) // disk
+			out.u16(0) // internal attributes
+			out.u32((UInt32(record.entry.mode) << 16) | type)
+			out.u32(offsetOverflow ? 0xFFFF_FFFF : UInt32(record.offset))
+			out.bytes(record.name)
+			out.bytes(extra.data)
+		}
+		let centralSize = UInt64(out.data.count)
+		let entryCount = UInt64(records.count)
+		let needsZip64 = entryCount >= 0xFFFF || start >= zip64Limit || centralSize >= zip64Limit
+
+		if needsZip64 {
+			out.u32(0x0606_4B50)
+			out.u64(44)
+			out.u16((3 << 8) | 45)
+			out.u16(45)
+			out.u32(0)
+			out.u32(0)
+			out.u64(entryCount)
+			out.u64(entryCount)
+			out.u64(centralSize)
+			out.u64(start)
+			// Locator
+			out.u32(0x0706_4B50)
+			out.u32(0)
+			out.u64(start + centralSize)
+			out.u32(1)
+		}
+		out.u32(0x0605_4B50)
+		out.u16(0)
+		out.u16(0)
+		out.u16(needsZip64 ? 0xFFFF : UInt16(entryCount))
+		out.u16(needsZip64 ? 0xFFFF : UInt16(entryCount))
+		out.u32(centralSize >= zip64Limit ? 0xFFFF_FFFF : UInt32(centralSize))
+		out.u32(start >= zip64Limit ? 0xFFFF_FFFF : UInt32(start))
+		out.u16(0)
+		return out.data
 	}
 
 	// MARK: Helpers
