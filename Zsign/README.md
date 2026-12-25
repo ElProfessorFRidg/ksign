@@ -23,6 +23,9 @@ What differs from upstream:
 - `ZMachO` unmaps its file (`Free` cleared the pointer first, so every
   injected, listed or edited binary stayed mapped), and the CMS and
   certificate readers free what they allocate;
+- the hashes of an app can be made before signing (`src/hashes.cpp`, `-H`): they do
+  not depend on the certificate. For binaries, the hash is also stopped just before
+  the signature, so that only the new signature is read afterwards;
 - a missing signature space is seen before hashing, and made by growing the
   file in place instead of copying it.
 

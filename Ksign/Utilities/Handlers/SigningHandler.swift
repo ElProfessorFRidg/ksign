@@ -14,6 +14,9 @@ final class SigningHandler: NSObject {
 	private let _fileManager = FileManager.default
 	private let _uuid = UUID().uuidString
 	private var _movedAppPath: URL?
+	private var _hashes: URL?
+	private var _steps: [String] = []
+	private var _stepStart = Date()
 	// using uuid string is the best way to find the
 	// app we want to sign, it does not matter what
 	// type of app it is
@@ -37,11 +40,24 @@ final class SigningHandler: NSObject {
 		super.init()
 	}
 	
+	/// Ends a step of the signing, to show in the logs where the time goes.
+	private func _step(_ name: String) {
+		let now = Date()
+		_steps.append("\(name) \(Int(now.timeIntervalSince(_stepStart) * 1000)) ms")
+		_stepStart = now
+	}
+	
 	func copy() async throws {
 		guard let appUrl = Storage.shared.getAppDirectory(for: _app) else {
 			throw SigningFileHandlerError.appNotFound
 		}
 
+		if !_options.onlyModify {
+			await HashPreparer.shared.ready(appUrl)
+			_hashes = HashPreparer.file(for: appUrl)
+		}
+		_step("hashes")
+		
 		try _fileManager.createDirectoryIfNeeded(at: _uniqueWorkDir)
 		
 		let movedAppURL = _uniqueWorkDir.appendingPathComponent(appUrl.lastPathComponent)
@@ -50,6 +66,7 @@ final class SigningHandler: NSObject {
 		// imported original stays untouched when signing rewrites the copy.
 		try _fileManager.cloneItem(at: appUrl, to: movedAppURL)
 		_movedAppPath = movedAppURL
+		_step("copy")
 		print("[\(_uuid)] Moved Payload to: \(movedAppURL.path)")
 	}
 	
@@ -115,9 +132,10 @@ final class SigningHandler: NSObject {
 		
         let handler = ZsignHandler(appUrl: movedAppPath, options: _options, cert: appCertificate)
         try await handler.disinject()
+		_step("changes")
 		
 		if !_options.onlyModify {
-			let handler = ZsignHandler(appUrl: movedAppPath, options: _options, cert: appCertificate)
+			let handler = ZsignHandler(appUrl: movedAppPath, options: _options, cert: appCertificate, hashes: _hashes)
 			
 			if _options.doAdhocSigning {
 				try await handler.adhocSign()
@@ -126,11 +144,14 @@ final class SigningHandler: NSObject {
 			} else {
 				throw SigningFileHandlerError.missingCertifcate
 			}
+			_step("signature")
 		}
         // Signing throws before this point when it fails, so a broken copy
         // never reaches the library.
         try await self.move()
         try await self.addToDatabase()
+		_step("library")
+		Logger.signing.info("[Sign] \(movedAppPath.lastPathComponent, privacy: .public): \(self._steps.joined(separator: ", "), privacy: .public)")
 	}
 	
 	func move() async throws {

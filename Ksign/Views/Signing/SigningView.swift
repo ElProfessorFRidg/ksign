@@ -73,6 +73,11 @@ struct SigningView: View {
 				_customizationProperties(for: app)
 			}
 			.disabled(_isSigning)
+			.task {
+				if let url = Storage.shared.getAppDirectory(for: app) {
+					await HashPreparer.shared.prepare(url)
+				}
+			}
 			.safeAreaInset(edge: .bottom) {
 				if _isSigning {
 					Button() {

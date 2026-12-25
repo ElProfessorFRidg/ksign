@@ -8,50 +8,96 @@
 // built with "no-asm": the same hashes there are plain C, several times slower.
 #include <CommonCrypto/CommonDigest.h>
 
-// CC_LONG is 32 bits: larger inputs go through in parts.
-static const size_t kMaxPart = (size_t)1 << 30;
-
-void ZSHA::Digest1(const uint8_t* data, size_t size, uint8_t* hash)
-{
-	CC_SHA1_CTX ctx;
-	CC_SHA1_Init(&ctx);
-	while (size > 0) {
-		size_t part = min(size, kMaxPart);
-		CC_SHA1_Update(&ctx, data, (CC_LONG)part);
-		data += part;
-		size -= part;
-	}
-	CC_SHA1_Final(hash, &ctx);
-}
-
-void ZSHA::Digest256(const uint8_t* data, size_t size, uint8_t* hash)
-{
-	CC_SHA256_CTX ctx;
-	CC_SHA256_Init(&ctx);
-	while (size > 0) {
-		size_t part = min(size, kMaxPart);
-		CC_SHA256_Update(&ctx, data, (CC_LONG)part);
-		data += part;
-		size -= part;
-	}
-	CC_SHA256_Final(hash, &ctx);
-}
+typedef CC_SHA1_CTX SHA1Context;
+typedef CC_SHA256_CTX SHA256Context;
+#define SHA1_INIT CC_SHA1_Init
+#define SHA1_UPDATE CC_SHA1_Update
+#define SHA1_FINAL CC_SHA1_Final
+#define SHA256_INIT CC_SHA256_Init
+#define SHA256_UPDATE CC_SHA256_Update
+#define SHA256_FINAL CC_SHA256_Final
 
 #else
 
 #include <openssl/sha.h>
 
+typedef SHA_CTX SHA1Context;
+typedef SHA256_CTX SHA256Context;
+#define SHA1_INIT ::SHA1_Init
+#define SHA1_UPDATE ::SHA1_Update
+#define SHA1_FINAL ::SHA1_Final
+#define SHA256_INIT ::SHA256_Init
+#define SHA256_UPDATE ::SHA256_Update
+#define SHA256_FINAL ::SHA256_Final
+
+#endif
+
+// Lengths are 32 bits in CommonCrypto: larger inputs go through in parts.
+static const size_t kMaxPart = (size_t)1 << 30;
+
+#define SHA_STREAM(NAME, CONTEXT, SIZE, INIT, UPDATE, FINAL) \
+NAME::NAME() \
+{ \
+	static_assert(sizeof(CONTEXT) <= sizeof(m_context), "context too small"); \
+	memset(m_context, 0, sizeof(m_context)); \
+	INIT((CONTEXT*)m_context); \
+} \
+void NAME::Update(const uint8_t* data, size_t size) \
+{ \
+	while (size > 0) { \
+		size_t part = min(size, kMaxPart); \
+		UPDATE((CONTEXT*)m_context, data, (uint32_t)part); \
+		data += part; \
+		size -= part; \
+	} \
+} \
+string NAME::Final() \
+{ \
+	uint8_t hash[SIZE]; \
+	FINAL(hash, (CONTEXT*)m_context); \
+	return string((const char*)hash, SIZE); \
+} \
+string NAME::Save() const \
+{ \
+	return string((const char*)m_context, sizeof(CONTEXT)); \
+} \
+bool NAME::Load(const string& strState) \
+{ \
+	if (strState.size() != sizeof(CONTEXT)) { \
+		return false; \
+	} \
+	memcpy(m_context, strState.data(), strState.size()); \
+	return true; \
+}
+
+SHA_STREAM(ZSHA1Stream, SHA1Context, 20, SHA1_INIT, SHA1_UPDATE, SHA1_FINAL)
+SHA_STREAM(ZSHA256Stream, SHA256Context, 32, SHA256_INIT, SHA256_UPDATE, SHA256_FINAL)
+
 void ZSHA::Digest1(const uint8_t* data, size_t size, uint8_t* hash)
 {
-	::SHA1(data, size, hash);
+	SHA1Context ctx;
+	SHA1_INIT(&ctx);
+	while (size > 0) {
+		size_t part = min(size, kMaxPart);
+		SHA1_UPDATE(&ctx, data, (uint32_t)part);
+		data += part;
+		size -= part;
+	}
+	SHA1_FINAL(hash, &ctx);
 }
 
 void ZSHA::Digest256(const uint8_t* data, size_t size, uint8_t* hash)
 {
-	::SHA256(data, size, hash);
+	SHA256Context ctx;
+	SHA256_INIT(&ctx);
+	while (size > 0) {
+		size_t part = min(size, kMaxPart);
+		SHA256_UPDATE(&ctx, data, (uint32_t)part);
+		data += part;
+		size -= part;
+	}
+	SHA256_FINAL(hash, &ctx);
 }
-
-#endif
 
 void ZSHA::Pages256(const uint8_t* data, size_t size, size_t page, uint8_t* hashes)
 {

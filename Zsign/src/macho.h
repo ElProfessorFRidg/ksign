@@ -19,6 +19,8 @@ public:
 				string strInfoSHA1, 
 				string strInfoSHA256, 
 				const string& strCodeResourcesData);
+	// Before Sign: hashes made earlier for this file. Must outlive this object.
+	void SetKnown(const ZKnownFile* pKnown);
 	bool InjectDylib(bool bWeakInject, const char* szDylibFile);
 	bool ChangeDylibPath(const char *oldPath, const char *newPath);
 	std::vector<std::string> ListDylibs();
@@ -37,5 +39,6 @@ private:
 	string			m_strFile;
 	uint8_t*		m_pBase;
 	bool			m_bCSRealloced;
+	const ZKnownFile*	m_pKnown;
 	vector<ZArchO*> m_arrArchOes;
 };

@@ -46,6 +46,14 @@ public enum Zsign {
 	static public func changeDylibPath(appExecutable: String, for old: String, with new: String) -> Bool {
 		ChangeDylibPath(appExecutable, old, new)
 	}
+	/// Hashes the files of an app ahead of `sign`, which is then several times faster
+	/// - Parameters:
+	///   - appPath: Path to the app bundle
+	///   - file: Where to keep the hashes, outside the bundle
+	/// - Returns: True if `file` can be used
+	static public func prepareHashes(appPath: String, file: String) -> Bool {
+		PrepareHashes(appPath, file)
+	}
 	/// Signs a folder (application bundle) using Zsign
 	/// - Parameters:
 	///   - appPath: Relative path to app bundle
@@ -58,6 +66,7 @@ public enum Zsign {
 	///   - customVersion: Custom version for the app bundle
 	///   - adhoc: If the app bundle should be signed using Adhoc (no signing identity)
 	///   - removeProvision: If `embedded.mobileprovision` should be excluded when signing
+	///   - hashesPath: File made by `prepareHashes` for this app, or for the app it is a copy of
 	/// - Returns: True if its successful
 	static public func sign(
 		appPath: String = "",
@@ -70,6 +79,7 @@ public enum Zsign {
 		customVersion: String = "",
 		adhoc: Bool = false,
 		removeProvision: Bool = false,
+		hashesPath: String = "",
 		completion: ((Bool) -> Void)? = nil
 	) -> Bool {
 		if zsign(
@@ -83,6 +93,7 @@ public enum Zsign {
 			customVersion,
 			adhoc,
 			removeProvision,
+			hashesPath,
 			completion.map { callback in
 				{ success in
 					callback(success)

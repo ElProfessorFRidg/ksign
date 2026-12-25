@@ -4,12 +4,19 @@
 #include "openssl.h"
 #include "signing.h"
 #include "macho.h"
+#include "hashes.h"
 
 ZMachO::ZMachO()
 {
 	m_pBase = NULL;
 	m_sSize = 0;
 	m_bCSRealloced = false;
+	m_pKnown = NULL;
+}
+
+void ZMachO::SetKnown(const ZKnownFile* pKnown)
+{
+	m_pKnown = (NULL != pKnown && ZKnownFile::MACHO == pKnown->uKind) ? pKnown : NULL;
 }
 
 ZMachO::~ZMachO()
@@ -127,8 +134,17 @@ bool ZMachO::Sign(ZSignAsset* pSignAsset, bool bForce, string strBundleId, strin
 		return false;
 	}
 
+	// The hashes made earlier are those of the file with this room.
+	if (NULL != m_pKnown && m_pKnown->bGrow && !m_bCSRealloced) {
+		m_bCSRealloced = true;
+		if (!ReallocCodeSignSpace()) {
+			return false;
+		}
+	}
+
 	for (size_t i = 0; i < m_arrArchOes.size(); i++) {
 		ZArchO* archo = m_arrArchOes[i];
+		archo->m_pKnown = (1 == m_arrArchOes.size()) ? m_pKnown : NULL;
 		if (strBundleId.empty()) {
 			jvalue jvInfo;
 			jvInfo.read_plist(archo->m_strInfoPlist);

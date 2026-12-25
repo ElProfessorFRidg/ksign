@@ -39,6 +39,7 @@ let package = Package(
 			sources: [
 				"src/archo.cpp",
 				"src/bundle.cpp",
+				"src/hashes.cpp",
 				"src/macho.cpp",
 				"src/openssl.cpp",
 				"swift/utils.mm",

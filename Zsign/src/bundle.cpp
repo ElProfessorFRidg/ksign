@@ -84,33 +84,6 @@ bool ZBundle::GetSignFolderInfo(const string& strFolder, jvalue& jvNode, bool bG
 	return true;
 }
 
-static bool IsMachOFile(const string& strPath)
-{
-	uint32_t magic = 0;
-	size_t sRead = 0;
-#ifdef _WIN32
-	FILE* fp = NULL;
-	fopen_s(&fp, strPath.c_str(), "rb");
-	if (NULL == fp) {
-		return false;
-	}
-	sRead = fread(&magic, 1, sizeof(magic), fp);
-	fclose(fp);
-#else
-	int fd = open(strPath.c_str(), O_RDONLY);
-	if (fd < 0) {
-		return false;
-	}
-	ssize_t n = read(fd, &magic, sizeof(magic));
-	sRead = (n > 0) ? (size_t)n : 0;
-	close(fd);
-#endif
-	return sizeof(magic) == sRead &&
-		(magic == MH_MAGIC || magic == MH_CIGAM ||
-		 magic == MH_MAGIC_64 || magic == MH_CIGAM_64 ||
-		 magic == FAT_MAGIC || magic == FAT_CIGAM);
-}
-
 bool ZBundle::HashFile(const string& strFile, bool bKeep, string& strSHA1Base64, string& strSHA256Base64)
 {
 	if (bKeep) {
@@ -122,12 +95,33 @@ bool ZBundle::HashFile(const string& strFile, bool bKeep, string& strSHA1Base64,
 			return true;
 		}
 	}
-	bool bRet = ZSHA::SHABase64File(strFile.c_str(), strSHA1Base64, strSHA256Base64);
+	bool bRet = true;
+	const ZKnownFile* pKnown = m_known.Find(strFile);
+	if (NULL != pKnown && ZKnownFile::RESOURCE == pKnown->uKind) {
+		jbase64 b64;
+		strSHA1Base64 = b64.encode(pKnown->strSHA1);
+		strSHA256Base64 = b64.encode(pKnown->strSHA256);
+	} else {
+		bRet = ZSHA::SHABase64File(strFile.c_str(), strSHA1Base64, strSHA256Base64);
+	}
 	if (bKeep && bRet) {
 		lock_guard<mutex> lock(m_hashMutex);
 		m_mapHashes[strFile] = make_pair(strSHA1Base64, strSHA256Base64);
 	}
 	return bRet;
+}
+
+// The bundle around a signed binary lists it: its hash, without reading it again.
+void ZBundle::KeepSignedHash(const string& strFile, const ZKnownFile& known)
+{
+	jbase64 b64;
+	string strSHA1;
+	string strSHA256;
+	if (ZKnownHashes::HashSigned(strFile, known, strSHA1, strSHA256)) {
+		pair<string, string> hashes(b64.encode(strSHA1), b64.encode(strSHA256));
+		lock_guard<mutex> lock(m_hashMutex);
+		m_mapHashes[strFile] = hashes;
+	}
 }
 
 // Hashes files on all cores, the biggest first: one of them started last would
@@ -148,6 +142,11 @@ void ZBundle::HashFiles(const vector<string>& arrPaths, bool bKeep, vector<pair<
 				arrHashes[i] = it->second;
 				continue;
 			}
+		}
+		const ZKnownFile* pKnown = m_known.Find(arrPaths[i]);
+		if (NULL != pKnown && ZKnownFile::RESOURCE == pKnown->uKind) {
+			HashFile(arrPaths[i], bKeep, arrHashes[i].first, arrHashes[i].second);
+			continue;
 		}
 		int64_t nSize = ZFile::GetFileSize(arrPaths[i].c_str());
 		if (nSize >= nBig) {
@@ -226,8 +225,7 @@ bool ZBundle::GetObjectsToSign(const string& strFolder, jvalue& jvInfo)
 				ZFile::IsPathSuffix(strPath, ".xctest")) {
 				allBundles.push_back(strPath);
 			}
-		} else if (string::npos == strPath.find(".dSYM") &&
-			string::npos == strPath.find("_WatchKitStub")) {
+		} else {
 			arrPaths.push_back(strPath);
 		}
 		return false;
@@ -253,7 +251,9 @@ bool ZBundle::GetObjectsToSign(const string& strFolder, jvalue& jvInfo)
 	ZParallel::For((arrPaths.size() + uPart - 1) / uPart, [&](size_t part) {
 		size_t uEnd = min(arrPaths.size(), (part + 1) * uPart);
 		for (size_t i = part * uPart; i < uEnd; i++) {
-			arrIsMachO[i] = IsMachOFile(arrPaths[i]) ? 1 : 0;
+			const ZKnownFile* pKnown = m_known.Find(arrPaths[i]);
+			bool bMachO = (NULL != pKnown) ? ZKnownFile::RESOURCE != pKnown->uKind : ZArchO::IsSignedAsMachO(arrPaths[i]);
+			arrIsMachO[i] = bMachO ? 1 : 0;
 		}
 	});
 
@@ -481,9 +481,14 @@ bool ZBundle::SignFiles(jvalue& jvNode)
 	ZParallel::For(arrFiles.size(), [&](size_t i) {
 		const string& strFile = arrFiles[i];
 		ZLog::PrintV(">>> SignFile: \t%s\n", strFile.c_str());
+		string strPath = m_strAppFolder + "/" + strFile;
+		const ZKnownFile* pKnown = m_known.Find(strPath);
 		ZMachO macho;
-		if (macho.InitV("%s/%s", m_strAppFolder.c_str(), strFile.c_str())) {
-			macho.Sign(m_pSignAsset, m_bForceSign, "", "", "", "");
+		if (macho.Init(strPath.c_str())) {
+			macho.SetKnown(pKnown);
+			if (macho.Sign(m_pSignAsset, m_bForceSign, "", "", "", "") && NULL != pKnown) {
+				KeepSignedHash(strPath, *pKnown);
+			}
 		} else {
 			ZLog::WarnV(">>> Warning: Skipping non-Mach-O file: \t%s\n", strFile.c_str());
 		}
@@ -587,7 +592,9 @@ bool ZBundle::SignNode(jvalue& jvNode)
 	string strExePath = strBaseFolder + "/" + strBundleExe;
 	ZLog::PrintV(">>> SignFolder: %s, (%s)\n", ("/" == strFolder) ? ZUtil::GetBaseName(m_strAppFolder.c_str()) : strFolder.c_str(), strBundleExe.c_str());
 
+	const ZKnownFile* pKnown = m_known.Find(strExePath);
 	ZMachO macho;
+	macho.SetKnown(pKnown);
 	if (!macho.Init(strExePath.c_str())) {
 		ZLog::ErrorV(">>> Can't parse BundleExecute file! %s\n", strExePath.c_str());
 #if !TARGET_OS_IOS
@@ -687,6 +694,9 @@ bool ZBundle::SignNode(jvalue& jvNode)
 	// bundles are still being signed.
 	if ("/" != strFolder && NULL == m_pSignAssets && m_bForceSign) {
 		string strSHA1, strSHA256;
+		if (NULL != pKnown) {
+			KeepSignedHash(strExePath, *pKnown);
+		}
 		HashFile(strExePath, true, strSHA1, strSHA256);
 	}
 
@@ -900,6 +910,11 @@ bool ZBundle::SignFolder(ZSignAsset* pSignAsset,
 	if (!FindAppFolder(strFolder, m_strAppFolder)) {
 		ZLog::ErrorV(">>> Can't find app folder! %s\n", strFolder.c_str());
 		return false;
+	}
+
+	// With several profiles, the files of a bundle change after its listing.
+	if (NULL == m_pSignAssets) {
+		m_known.Load(m_strHashesFile, m_strAppFolder);
 	}
 
 	ApplyAppModifications();

@@ -21,6 +21,9 @@ bool UninstallDylibs(NSString *filePath, NSArray<NSString *> *dylibPathsArray);
 NSArray<NSString *> *ListDylibs(NSString *filePath);
 bool ChangeDylibPath(NSString *filePath, NSString *oldPath, NSString *newPath);
 
+// Hashes the app for a later zsign(): nothing is done if `file` is still usable.
+bool PrepareHashes(NSString *app, NSString *file);
+
 int zsign(
 	NSString *app,
 	NSString *prov,
@@ -32,6 +35,7 @@ int zsign(
 	NSString *bundleversion,
 	bool adhoc,
 	bool dontGenerateEmbeddedMobileProvision,
+	NSString *hashes,
 	void(^completionHandler)(BOOL success)
 );
 

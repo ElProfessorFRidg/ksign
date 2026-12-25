@@ -26,6 +26,21 @@
 #include <openssl/err.h>
 #include <openssl/asn1.h>
 
+// Ksign's own changes to a binary only touch its load commands, which signing
+// always reads again: with its date put back, the hashes of the rest still count.
+struct KeepFileTime {
+	string path;
+	struct stat st;
+	bool ok;
+	KeepFileTime(NSString *file) : path([file UTF8String]), st(), ok(0 == stat(path.c_str(), &st)) {}
+	~KeepFileTime() {
+		if (ok) {
+			struct timespec times[2] = { st.st_atimespec, st.st_mtimespec };
+			utimensat(AT_FDCWD, path.c_str(), times, 0);
+		}
+	}
+};
+
 extern "C" {
 
 bool CheckIfSigned(NSString *filePath) {
@@ -57,6 +72,7 @@ bool CheckIfSigned(NSString *filePath) {
 bool InjectDyLib(NSString *filePath, NSString *dylibPath, bool weakInject) {
 	ZTimer gtimer;
 	@autoreleasepool {
+		KeepFileTime keepTime(filePath); // put back once unmapped
 		std::string filePathStr = [filePath UTF8String];
 		std::string dylibPathStr = [dylibPath UTF8String];
 		
@@ -84,6 +100,7 @@ bool InjectDyLib(NSString *filePath, NSString *dylibPath, bool weakInject) {
 bool UninstallDylibs(NSString *filePath, NSArray<NSString *> *dylibPathsArray) {
 	ZTimer gtimer;
 	@autoreleasepool {
+		KeepFileTime keepTime(filePath); // put back once unmapped
 		std::string filePathStr = [filePath UTF8String];
 		std::set<std::string> dylibsToRemove;
 		
@@ -142,6 +159,7 @@ NSArray<NSString *> *ListDylibs(NSString *filePath) {
 bool ChangeDylibPath(NSString *filePath, NSString *oldPath, NSString *newPath) {
 	ZTimer gtimer;
 	@autoreleasepool {
+		KeepFileTime keepTime(filePath); // put back once unmapped
 		std::string filePathStr = [filePath UTF8String];
 		std::string oldPathStr = [oldPath UTF8String];
 		std::string newPathStr = [newPath UTF8String];
@@ -167,6 +185,20 @@ bool ChangeDylibPath(NSString *filePath, NSString *oldPath, NSString *newPath) {
 	}
 }
 
+bool PrepareHashes(NSString *app, NSString *file) {
+	ZTimer gtimer;
+	@autoreleasepool {
+		string strApp = [app UTF8String];
+		string strFile = [file UTF8String];
+		if (ZKnownHashes().Load(strFile, strApp)) {
+			return true;
+		}
+		bool success = ZKnownHashes::Make(strApp, strFile);
+		gtimer.PrintResult(success, ">>> Hashes prepared: %s", success ? "OK" : "Failed");
+		return success;
+	}
+}
+
 int zsign(
 	NSString *app,
 	NSString *prov,
@@ -178,6 +210,7 @@ int zsign(
 	NSString *bundleversion,
 	bool adhoc,
 	bool excludeprovion,
+	NSString *hashes,
 	void(^completionHandler)(BOOL success)
 ) {
 	ZTimer atimer;
@@ -224,6 +257,7 @@ int zsign(
 	
 	atimer.Reset();
 	ZBundle bundle;
+	bundle.m_strHashesFile = [hashes UTF8String];
 	bool bRet = bundle.SignFolder(&zsa, strFolder, strBundleId, strBundleVersion, strDisplayName, arrDylibFiles, arrDisDylibFiles, bForce, bWeakInject, bEnableCache, excludeprovion);
 	ZLog::PrintV(">>> Signing:\t%s %s\n", strPath.c_str(), (bAdhoc ? " (Ad-hoc)" : ""));
 	atimer.PrintResult(bRet, ">>> Signed %s!", bRet ? "OK" : "Failed");

@@ -2,6 +2,7 @@
 #include "common.h"
 #include "json.h"
 #include "openssl.h"
+#include "hashes.h"
 #include <vector>
 #include <list>
 #include <set>
@@ -52,6 +53,7 @@ private:
 
 private:
 	bool GenerateCodeResources(const string& strFolder, jvalue& jvCodeRes);
+	void KeepSignedHash(const string& strFile, const ZKnownFile& known);
 	bool HashFile(const string& strFile, bool bKeep, string& strSHA1Base64, string& strSHA256Base64);
 	void HashFiles(const vector<string>& arrPaths, bool bKeep, vector<pair<string, string>>& arrHashes);
 	void HashUnchangedFiles(jvalue& jvRoot);
@@ -65,6 +67,7 @@ private:
 	vector<string>	m_arrInjectDylibs;
 	set<string>		m_setRemoveDylibs;
 	mutex			m_hashMutex;
+	ZKnownHashes	m_known;
 	map<string, pair<string, string>> m_mapHashes;
 
 private:
@@ -77,4 +80,5 @@ public:
 	bool		m_bRemoveWatchApp;
 	bool		m_bRemoveUISupportedDevices;
 	string			m_strAppFolder;
+	string			m_strHashesFile;	// made by ZKnownHashes::Make, or empty
 };

@@ -2,6 +2,33 @@
 
 #include "common.h"
 
+// A hash made in several steps, that can be stopped, saved and taken up later.
+class ZSHA1Stream
+{
+public:
+	ZSHA1Stream();
+	void Update(const uint8_t* data, size_t size);
+	string Final();
+	string Save() const;
+	bool Load(const string& strState);
+
+private:
+	uint64_t m_context[32]; // the structure of the library in use, see sha.cpp
+};
+
+class ZSHA256Stream
+{
+public:
+	ZSHA256Stream();
+	void Update(const uint8_t* data, size_t size);
+	string Final();
+	string Save() const;
+	bool Load(const string& strState);
+
+private:
+	uint64_t m_context[32];
+};
+
 class ZSHA
 {
 public:

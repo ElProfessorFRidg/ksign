@@ -54,6 +54,7 @@ const struct option options[] = {
 	{"rm_extensions", no_argument, NULL, 'E'},
 	{"rm_watch", no_argument, NULL, 'W'},
 	{"rm_uisd", no_argument, NULL, 'U'},
+	{"hashes", required_argument, NULL, 'H'},
 	{"help", no_argument, NULL, 'h'},
 	{}
 };
@@ -91,6 +92,7 @@ int usage()
 	ZLog::Print("-E, --rm_extensions\tRemove all app extensions (PlugIns/Extensions).\n");
 	ZLog::Print("-W, --rm_watch\t\tRemove watch app from the bundle.\n");
 	ZLog::Print("-U, --rm_uisd\t\tRemove UISupportedDevices from Info.plist.\n");
+	ZLog::Print("-H, --hashes\t\tFile with the hashes of the app folder, made if missing, to sign it faster.\n");
 	ZLog::Print("-v, --version\t\tShows version.\n");
 	ZLog::Print("-h, --help\t\tShows help (this message).\n");
 
@@ -129,11 +131,12 @@ int main(int argc, char* argv[])
 	vector<string> arrDylibFiles;
 	vector<string> arrRemoveDylibNames;
 	string strMetadataDir;
+	string strHashesFile;
 	string strTempFolder = ZFile::GetTempFolder();
 
 	int opt = 0;
 	int argslot = -1;
-	while (-1 != (opt = getopt_long(argc, argv, "dfva2hiqwCRSEWUc:k:m:o:p:e:b:n:z:l:D:t:r:x:M:",
+	while (-1 != (opt = getopt_long(argc, argv, "dfva2hiqwCRSEWUc:k:m:o:p:e:b:n:z:l:D:t:r:x:M:H:",
 		options, &argslot))) {
 		switch (opt) {
 		case 'd':
@@ -220,6 +223,9 @@ int main(int argc, char* argv[])
 			break;
 		case 'U':
 			bRemoveUISupportedDevices = true;
+			break;
+		case 'H':
+			strHashesFile = ZFile::GetFullPath(optarg);
 			break;
 		case 'v': {
 			printf("version: %s\n", ZSIGN_VERSION_STR);
@@ -360,6 +366,12 @@ int main(int argc, char* argv[])
 		atimer.PrintResult(true, ">>> Unzip OK!");
 	}
 
+	if (!strHashesFile.empty() && !bZipFile && !ZFile::IsFileExists(strHashesFile.c_str())) {
+		atimer.Reset();
+		bool bMade = ZKnownHashes::Make(strFolder, strHashesFile);
+		atimer.PrintResult(bMade, ">>> Hashes %s!", bMade ? "OK" : "Failed");
+	}
+
 	//sign
 	atimer.Reset();
 	ZBundle bundle;
@@ -367,6 +379,7 @@ int main(int argc, char* argv[])
 	bundle.m_strMinVersion = strMinVersion;
 	bundle.m_bRemoveExtensions = bRemoveExtensions;
 	bundle.m_bRemoveWatchApp = bRemoveWatchApp;
+	bundle.m_strHashesFile = strHashesFile;
 	bundle.m_bRemoveUISupportedDevices = bRemoveUISupportedDevices;
 
 	bool bRet;

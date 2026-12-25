@@ -126,6 +126,12 @@ struct BulkSigningView: View {
 				}
 			}
 			.disabled(_isSigning)
+			.task {
+				for app in apps {
+					guard let url = Storage.shared.getAppDirectory(for: app) else { continue }
+					await HashPreparer.shared.prepare(url)
+				}
+			}
 			.animation(.smooth, value: _isSigning)
 		}
 	}

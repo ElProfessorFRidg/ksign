@@ -2,6 +2,8 @@
 #include "mach-o.h"
 #include "openssl.h"
 
+struct ZKnownFile;
+
 class ZArchO
 {
 public:
@@ -9,6 +11,8 @@ public:
 
 public:
 	bool Init(uint8_t* pBase, uint32_t uLength);
+	// Whether an app has this file signed as a binary, not listed as a resource.
+	static bool IsSignedAsMachO(const string& strPath);
 
 public:
 	bool Sign(ZSignAsset* pSignAsset, 
@@ -60,6 +64,7 @@ public:
 	uint32_t		m_uFileType;
 	mach_header*	m_pHeader;
 	uint32_t		m_uHeaderSize;
+	const ZKnownFile*	m_pKnown;	// hashes made earlier, or NULL
 
 private:
 	uint64_t		m_uExecSegLimit;

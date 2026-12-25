@@ -10,6 +10,8 @@ without room for a signature) and a throwaway certificate, signs it, then:
   hold, and has openssl verify every CMS signature;
 - does the same for an app that needs iOS 15: like Apple's codesign, only
   SHA-256 code directories are made then;
+- does the same with hashes made before signing (-H), when the app is as it was,
+  when files changed since, and when the hashes are damaged;
 - with OLD_ZSIGN, checks that both engines sign the same files the same way.
   The CMS part holds the time, so it can differ, and so do hashes of files
   that contain one: those are what the first point checks.
@@ -307,6 +309,63 @@ def compare_trees(old, new):
             check(before == after, f"{name}: different content")
 
 
+def check_known_hashes(app_source, tool, work):
+    """Signing with hashes made beforehand, then after the app was changed."""
+    hashes = work / "hashes.bin"
+    sign = [tool, "-H", hashes, "-f", "-k", "key.pem", "-m", "test.mobileprovision", "-b", "com.example.renamed"]
+    library = work / "library" / "Test.app"
+    shutil.copytree(app_source, library, symlinks=True)
+    info = plistlib.loads((library / "Info.plist").read_bytes())
+
+    def run(label, change=None, sha256_only=True):
+        app = work / label / "Test.app"
+        shutil.copytree(library, app, symlinks=True)  # keeps the times
+        if change:
+            change(app)
+        start = time.time()
+        subprocess.run([*sign, app], cwd=work, capture_output=True, check=True)
+        seconds = time.time() - start
+        count = verify_tree(app, work, sha256_only=sha256_only)
+        print(f"known hashes, {label}: signed in {seconds:.2f} s, {count} signatures checked, {len(failures)} problem(s)")
+
+    def edit(path, offset, value, keep_time=False):
+        before = path.stat()
+        with open(path, "r+b") as file:
+            file.seek(offset)
+            file.write(value)
+        if keep_time:
+            os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns))
+        check(path.stat().st_size == before.st_size, "test: size changed")
+
+    def changes(app):
+        # Same sizes: only the times tell.
+        edit(app / "big.car", 1000, b"changed")
+        edit(app / "Main", 300_000, b"changed")
+        edit(app / "Frameworks/F0.framework/F0", 15_000, b"changed")
+        (app / "added.txt").write_bytes(b"new")
+        (app / "PkgInfo").unlink()
+        # Ksign's tools edit load commands and put the time back.
+        for name in ("Frameworks/F1.framework/F1", "Frameworks/roomy.dylib"):
+            edit(app / name, 1500, b"changed", keep_time=True)
+
+    run("old iOS", sha256_only=False)
+    (library / "Info.plist").write_bytes(plistlib.dumps({**info, "MinimumOSVersion": "15.0"}))
+    hashes.unlink()
+    subprocess.run([*sign, library.parent / "none.app"], cwd=work, capture_output=True)  # no such app: no file
+    check(not hashes.exists(), "hashes of a missing app")
+    prepared = work / "prepared" / "Test.app"
+    shutil.copytree(library, prepared, symlinks=True)
+    subprocess.run([*sign, prepared], cwd=work, capture_output=True, check=True)
+    check(hashes.exists(), "hashes not written")
+    run("unchanged")
+    run("changed", changes)
+    good = hashes.read_bytes()
+    hashes.write_bytes(good[:len(good) // 2])
+    run("cut file")
+    hashes.write_bytes(good[:5000] + bytes([good[5000] ^ 1]) + good[5001:])
+    run("damaged file")
+
+
 def main():
     args = [a for a in sys.argv[1:] if not a.startswith("--")]
     large = "--large" in sys.argv
@@ -346,6 +405,7 @@ def main():
                         "-b", "com.example.renamed", app], cwd=work, capture_output=True, check=True)
         print(f"iOS 15 app: signed in {time.time() - start:.2f} s, "
               f"{verify_tree(app, work, sha256_only=True)} signatures checked, {len(failures)} problem(s)")
+        check_known_hashes(app_source=source, tool=pathlib.Path(args[0]).resolve(), work=work)
         if len(signed) == 2:
             compare_trees(signed[1], signed[0])
             print(f"compared with upstream, {len(failures)} problem(s)")

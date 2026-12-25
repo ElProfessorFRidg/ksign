@@ -1,6 +1,7 @@
 #include "common.h"
 #include "json.h"
 #include "archo.h"
+#include "hashes.h"
 #include "signing.h"
 
 ZArchO::ZArchO()
@@ -21,6 +22,38 @@ ZArchO::ZArchO()
 	m_pLinkEditSegment = NULL;
 	m_uLoadCommandsFreeSpace = 0;
 	m_uExecSegLimit = 0;
+	m_pKnown = NULL;
+}
+
+bool ZArchO::IsSignedAsMachO(const string& strPath)
+{
+	if (string::npos != strPath.find(".dSYM") || string::npos != strPath.find("_WatchKitStub")) {
+		return false;
+	}
+
+	uint32_t magic = 0;
+	size_t sRead = 0;
+#ifdef _WIN32
+	FILE* fp = NULL;
+	fopen_s(&fp, strPath.c_str(), "rb");
+	if (NULL == fp) {
+		return false;
+	}
+	sRead = fread(&magic, 1, sizeof(magic), fp);
+	fclose(fp);
+#else
+	int fd = open(strPath.c_str(), O_RDONLY);
+	if (fd < 0) {
+		return false;
+	}
+	ssize_t n = read(fd, &magic, sizeof(magic));
+	sRead = (n > 0) ? (size_t)n : 0;
+	close(fd);
+#endif
+	return sizeof(magic) == sRead &&
+		(magic == MH_MAGIC || magic == MH_CIGAM ||
+		 magic == MH_MAGIC_64 || magic == MH_CIGAM_64 ||
+		 magic == FAT_MAGIC || magic == FAT_CIGAM);
 }
 
 bool ZArchO::Init(uint8_t* pBase, uint32_t uLength)
@@ -368,12 +401,26 @@ bool ZArchO::BuildCodeSignature(ZSignAsset* pSignAsset,
 		ZSHA::SHA(strDerEntitlementsSlot, strDerEntitlementsSlotSHA1, strDerEntitlementsSlotSHA256);
 	}
 
+	// Pages hashed earlier: only those of the load commands can have changed.
+	string strKnownPages;
+	uint32_t uPages = (uint32_t)(((uint64_t)m_uCodeLength + 4095) / 4096);
+	if (NULL != m_pKnown && m_pKnown->uCodeLength == m_uCodeLength && m_pKnown->strPages.size() == (size_t)uPages * 32) {
+		strKnownPages = m_pKnown->strPages;
+		uint64_t uHeader = max((uint64_t)m_uHeaderSize + BO(m_pHeader->sizeofcmds), (uint64_t)m_pKnown->uHeaderLength);
+		ZSHA::Pages256(m_pBase, (size_t)min((uHeader + 4095) / 4096 * 4096, (uint64_t)m_uCodeLength), 4096, (uint8_t*)&strKnownPages[0]);
+	}
+
 	uint8_t* pCodeSlots1Data = NULL;
 	uint8_t* pCodeSlots256Data = NULL;
 	uint32_t uCodeSlots1DataLength = 0;
 	uint32_t uCodeSlots256DataLength = 0;
 	if (!bForce) {
 		ZSign::GetCodeSignatureExistsCodeSlotsData(m_pSignBase, pCodeSlots1Data, uCodeSlots1DataLength, pCodeSlots256Data, uCodeSlots256DataLength);
+	}
+
+	if (!strKnownPages.empty()) {
+		pCodeSlots256Data = (uint8_t*)&strKnownPages[0];
+		uCodeSlots256DataLength = (uint32_t)strKnownPages.size();
 	}
 
 	uint64_t uExecSegFlags = 0;

@@ -171,6 +171,9 @@ final class AppFileHandler: NSObject, @unchecked Sendable {
 			return
 		}
 		
+		// Before the user signs it: most of that work can already be done.
+		await HashPreparer.shared.prepare(appUrl)
+		
 		let bundle = Bundle(url: appUrl)
 		
 		Storage.shared.addImported(
